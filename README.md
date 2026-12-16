@@ -89,7 +89,7 @@ cp .env.example .env        # then fill in GROQ_API_KEY + GITHUB_* values
 Then open:
 - Swagger UI → http://localhost:8080/swagger-ui.html
 - Health → http://localhost:8080/health
-- Live dashboard → http://localhost:8080/dashboard.html *(added in Phase 8)*
+- Live dashboard → http://localhost:8080/dashboard.html
 
 ### Tests
 
@@ -166,7 +166,7 @@ Minimal `pull_request` event the bot acts on (`opened` / `synchronize`):
 }
 ```
 
-Send it locally with a valid signature (Phase 2 onward). Example using `openssl`:
+Send it locally with a valid signature. Example using `openssl`:
 
 ```bash
 BODY=$(cat sample-pr.json)
@@ -182,8 +182,12 @@ curl -X POST http://localhost:8080/api/webhooks/github \
 
 ## Project status
 
-Built in phases — see [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
-Current: **Phase 1 — skeleton & infrastructure** ✅
+**Feature-complete (v0.1.1).** All ten phases in [docs/ROADMAP.md](docs/ROADMAP.md) are done:
+HMAC-verified webhooks with delivery dedup, the Kafka pipeline with retries and a dead-letter
+topic, diff fetching, the Redis skip-cache, LLM review through Spring AI, inline PR comments,
+the live WebSocket dashboard, the audit API, and production hardening (rate limiting, HTTP
+timeouts, security headers). CI runs the unit and Testcontainers integration suites behind the
+80% JaCoCo line-coverage gate on every push. Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing
 

@@ -1,0 +1,23 @@
+# file: src/main/java/shop/mail/MailQueue.java
+@@ -11,17 +11,17 @@
+ /** Mails waiting to be sent. */
+ public class MailQueue {
+ 
+-    private final Queue<Mail> q = new ConcurrentLinkedQueue<>();
++    private final Queue<Mail> pending = new ConcurrentLinkedQueue<>();
+ 
+     public void add(Mail mail) {
+         Objects.requireNonNull(mail, "mail");
+-        q.add(mail);
++        pending.add(mail);
+     }
+ 
+     public Optional<Mail> next() {
+-        return Optional.ofNullable(q.poll());
++        return Optional.ofNullable(pending.poll());
+     }
+ 
+     public int size() {
+-        return q.size();
++        return pending.size();
+     }

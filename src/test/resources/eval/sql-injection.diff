@@ -1,0 +1,14 @@
+# file: src/main/java/shop/user/UserDao.java
+# bug: 67 | User input is concatenated into SQL | injection, parameter, prepared, concatenat
+@@ -62,6 +62,11 @@
+         return jdbc.query("SELECT * FROM users WHERE id = ?", MAPPER, id).stream().findFirst();
+     }
+ 
++    public List<User> search(String term, int limit) {
++        int capped = Math.min(limit, MAX_RESULTS);
++        return jdbc.query("SELECT * FROM users WHERE name LIKE '%" + term + "%' LIMIT " + capped, MAPPER);
++    }
++
+     public int count() {
+         return jdbc.queryForObject("SELECT count(*) FROM users", Integer.class);
+     }

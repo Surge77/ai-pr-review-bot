@@ -1,0 +1,16 @@
+# file: api/src/services/account.ts
+# bug: 64 | The update is not awaited | await, promise, unhandled
+@@ -56,3 +56,13 @@
+     await this.db.account.update({ where: { id }, data: { name } });
+   }
+ 
++  async close(id: string): Promise<{ closed: boolean }> {
++    const account = await this.db.account.findUniqueOrThrow({ where: { id } });
++    if (account.balanceCents !== 0) {
++      return { closed: false };
++    }
++    this.db.account.update({ where: { id }, data: { closedAt: new Date() } });
++    await this.mailer.send(account.email, 'account-closed');
++    return { closed: true };
++  }
++

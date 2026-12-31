@@ -1,0 +1,12 @@
+# file: app/repositories/orders.py
+@@ -45,3 +45,10 @@
+         row = self._db.execute("SELECT * FROM orders WHERE id = %s", (order_id,)).fetchone()
+         return Order(**row) if row else None
+ 
++    def by_customer(self, customer_id: int, limit: int = 50) -> list[Order]:
++        rows = self._db.execute(
++            "SELECT * FROM orders WHERE customer_id = %s ORDER BY created_at DESC LIMIT %s",
++            (customer_id, min(limit, 200)),
++        ).fetchall()
++        return [Order(**row) for row in rows]
++

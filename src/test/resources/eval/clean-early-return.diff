@@ -1,0 +1,16 @@
+# file: web/src/components/greeting.ts
+@@ -4,11 +4,8 @@
+ 
+ /** Greets a visitor by name if they are logged in. */
+ export function greeting(name: string | undefined, hour: number): string {
+-  let text = '';
+-  if (name) {
+-    text = hour < 12 ? `Good morning, ${name}` : `Hello, ${name}`;
+-  } else {
+-    text = 'Welcome';
++  if (!name) {
++    return 'Welcome';
+   }
+-  return text;
++  return hour < 12 ? `Good morning, ${name}` : `Hello, ${name}`;
+ }

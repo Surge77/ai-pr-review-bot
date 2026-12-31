@@ -1,0 +1,18 @@
+# file: src/main/java/shop/order/OrderService.java
+# bug: 83 | A failed charge still marks the order as paid | swallow, paid, rethrow, still, ignored, propagat
+@@ -75,3 +75,15 @@
+         return orders.save(Order.from(cart, customer));
+     }
+ 
++    /** Charges the customer and marks the order as paid. */
++    @Transactional
++    public Order pay(Order order, PaymentMethod method) {
++        try {
++            payments.charge(method, order.total());
++        } catch (PaymentException e) {
++            log.warn("Charge failed for order {}", order.id());
++        }
++        order.markPaid();
++        return orders.save(order);
++    }
++

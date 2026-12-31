@@ -1,0 +1,11 @@
+# file: src/test/java/shop/cart/PriceServiceTest.java
+@@ -20,4 +20,9 @@
+     void rounds_the_base_price_to_cents() {
+         assertThat(service.basePrice(product("9.999"))).isEqualByComparingTo("10.00");
+     }
++
++    @Test
++    void keeps_a_price_that_is_already_in_cents() {
++        assertThat(service.basePrice(product("12.50"))).isEqualByComparingTo("12.50");
++    }
+ }

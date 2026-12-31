@@ -72,20 +72,53 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component detail and
 
 ---
 
-## Run locally
+## How good are the reviews?
 
-**Prerequisites:** JDK 21+, Maven 3.9+, Docker Desktop.
+Measured on 17 small diffs in [src/test/resources/eval](src/test/resources/eval): 13 with
+one planted bug (SQL injection, missing ownership check, race condition, …), 4 harmless.
+One run each with `openai/gpt-oss-120b`, December 2026:
+
+|                                         | First version of the prompt | Now |
+|-----------------------------------------|----------|----------|
+| Planted bugs found                      | 13 of 13 | 13 of 13 |
+| … and reported within 3 lines of the bug | 9 of 13  | 13 of 13 |
+| Harmless diffs with a false alarm       | 1 of 4   | 0 of 4   |
+
+The difference is that the prompt now shows line numbers instead of letting the model
+count them. The bugs are textbook cases in short diffs, so this shows that a prompt or
+model change did not break anything, not how the bot does on large real-world PRs.
 
 ```bash
-# 1. Start infrastructure (PostgreSQL, Redis, Kafka)
+GROQ_API_KEY=... ./mvnw test -Dtest=ReviewQualityEval   # about a minute, 17 LLM calls
+```
+
+The report is written to `target/eval/report.md`.
+
+---
+
+## Run locally
+
+First create your configuration:
+
+```bash
+cp .env.example .env        # then fill in GROQ_API_KEY + GITHUB_* values
+```
+
+**Everything in Docker** (the first build takes a few minutes):
+
+```bash
+docker compose --profile app up --build
+```
+
+**Or the app on your machine**, with JDK 21+ and only the infrastructure in Docker:
+
+```bash
 docker compose up -d
-
-# 2. Configure secrets
-cp .env.example .env        # then fill in GROQ_API_KEY + GITHUB_* values; the app reads this file
-
-# 3. Run the app (loads the `local` profile by default)
 ./mvnw spring-boot:run      # Windows: mvnw.cmd spring-boot:run
 ```
+
+If PostgreSQL already runs on your machine, set `POSTGRES_PORT=5433` and
+`DB_URL=jdbc:postgresql://localhost:5433/aireviewer` in `.env`.
 
 Then open:
 - Swagger UI → http://localhost:8080/swagger-ui.html
@@ -100,6 +133,19 @@ Then open:
 ```
 
 Integration tests are named `*IT` and run under Failsafe; `mvn test` skips them.
+`ReviewEndToEndIT` covers the whole path from a signed webhook to the posted review.
+
+### Metrics
+
+`/actuator/metrics/<name>`, with the API key in the `X-API-Key` header:
+
+| Name                        | Shows                                                                 |
+|-----------------------------|-----------------------------------------------------------------------|
+| `review.files`              | Files by `outcome`: `reviewed`, `skipped` (cache hit), `reused`, `failed`, `too_large`, `deferred` |
+| `review.duration`           | Time from picking up an event to the posted review                    |
+| `review.llm.failures`       | Failed LLM calls by `reason`: `timeout`, `error`, `unusable_answer`   |
+| `gen_ai.client.token.usage` | Tokens, from Spring AI                                                |
+| `gen_ai.client.operation`   | LLM latency, from Spring AI                                           |
 
 ---
 
@@ -140,6 +186,7 @@ not send it again by itself. Use **Settings → Webhooks → Recent Deliveries �
 | `LLM_MODEL`              | no              | `openai/gpt-oss-120b` / `gemini-3.5-flash` | Chat model id for the active provider             |
 | `LLM_TIMEOUT_SECONDS`    | no              | `60`                                      | Limit per LLM call, retries included               |
 | `LLM_MAX_CONCURRENCY`    | no              | `4`                                       | LLM calls in flight at once, across all PRs        |
+| `LLM_REQUESTS_PER_MINUTE` | no             | `10`                                      | LLM calls started per minute (Groq free tier: 10); `0` = no limit |
 | `REVIEW_MAX_FILES`       | no              | `300`                                     | Files per review; the rest wait for the next push  |
 | `REVIEW_MAX_DURATION`    | no              | `10m`                                     | LLM time budget per review                         |
 | `GITHUB_TOKEN`           | yes (runtime)   | —                                         | PAT with `pull_requests` read+write                |

@@ -84,6 +84,14 @@ by then count as failed. Kafka's `max.poll.interval.ms` is derived from that bud
 so a slow PR cannot get the consumer evicted and its event reviewed twice. The price
 is that a consumer that hangs without crashing is noticed later.
 
+### Staying below the provider's rate limit
+Retrying alone does not get a large PR through a limit of 10 requests per minute: the
+waiting files retry at the same moments, and some run out of attempts. The benchmark
+showed this, with 2 of 17 files unanswered. `RequestPacer` therefore sends at most
+`LLM_REQUESTS_PER_MINUTE` calls in any 60 seconds. The first ones go out at once, so
+small PRs are not slowed down. The count is per instance; with several instances,
+divide the limit between them. Retries still cover limits on tokens per minute.
+
 ### Idempotency
 A redelivery carries the `X-GitHub-Delivery` id of the original. Blocking an id
 before its event is stored would make a lost event impossible to redeliver, so

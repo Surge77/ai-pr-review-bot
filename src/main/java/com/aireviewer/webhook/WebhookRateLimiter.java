@@ -7,7 +7,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * Global fixed-window rate limiter for the webhook endpoint. Counts deliveries
+ * Global fixed-window rate limiter for reviewable webhook events. Counts deliveries
  * within the current window and rejects once the cap is reached, until the
  * window rolls over. In-memory and single-instance — sufficient for one bot
  * process; a distributed deployment would back this with Redis.

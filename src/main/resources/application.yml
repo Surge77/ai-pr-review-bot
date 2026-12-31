@@ -44,6 +44,8 @@ spring:
       acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        max.block.ms: 3000        # fail fast when no broker is reachable; GitHub waits only 10s
     admin:
       fail-fast: false            # don't crash the app if a broker is briefly down
 

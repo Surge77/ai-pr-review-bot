@@ -6,26 +6,30 @@ import java.util.Map;
 import java.util.Set;
 
 import com.aireviewer.diff.DiffLineMapper;
+import com.aireviewer.model.FileDiff;
 import com.aireviewer.model.PrReview;
 import com.aireviewer.model.PrReviewComment;
 import com.aireviewer.model.ReviewIssue;
+import com.aireviewer.model.ReviewOutcome;
 import com.aireviewer.model.ReviewedFile;
 import com.aireviewer.model.Severity;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * Turns the accumulated per-file LLM feedback into a single {@link PrReview}: a
- * Markdown summary body plus inline comments. Issues whose line is part of the
- * diff become inline comments; line-less or out-of-diff issues are folded into
- * the body so no feedback is lost (and GitHub never rejects the review).
+ * Turns a {@link ReviewOutcome} into a single {@link PrReview}: a Markdown summary
+ * body plus inline comments. Issues whose line is part of the diff become inline
+ * comments; the others are folded into the body so no feedback is lost.
+ *
+ * <p>Files that were not reviewed are always listed. The all-clear message appears
+ * only when every file was reviewed and none has an issue.
  */
 @Component
 @RequiredArgsConstructor
 public class ReviewCommentAssembler {
 
-    private static final String HEADER = "## 🤖 AI Code Review";
-    private static final String NO_ISSUES = HEADER + "\n\n✅ No issues found.";
+    private static final String HEADER = "## 🤖 AI Code Review\n\n";
+    private static final int MAX_LISTED_FILES = 20;
     private static final Map<Severity, String> EMOJI = Map.of(
             Severity.CRITICAL, "🔴",
             Severity.WARNING, "🟡",
@@ -34,63 +38,77 @@ public class ReviewCommentAssembler {
     private final DiffLineMapper diffLineMapper;
 
     /**
-     * Assembles a consolidated review from all reviewed files.
+     * Assembles a consolidated review.
      *
-     * @param reviews per-file feedback gathered during the pipeline
+     * @param outcome what happened to each file
+     * @param marker  invisible text identifying this review, placed first in the body
      * @return the review body and inline comments to post
      */
-    public PrReview assemble(List<ReviewedFile> reviews) {
+    public PrReview assemble(ReviewOutcome outcome, String marker) {
         List<PrReviewComment> inline = new ArrayList<>();
         StringBuilder general = new StringBuilder();
-        int issueCount = 0;
+        for (ReviewedFile review : outcome.reviewed()) {
+            placeIssues(review, inline, general);
+        }
 
-        for (ReviewedFile review : reviews) {
-            String filename = review.file().filename();
-            Set<Integer> commentable = diffLineMapper.commentableLines(review.file().patch());
-            for (ReviewIssue issue : review.feedback().issues()) {
-                issueCount++;
-                if (isInline(issue, commentable)) {
-                    inline.add(new PrReviewComment(filename, issue.line(), inlineBody(issue)));
-                } else {
-                    general.append(generalLine(filename, issue));
-                }
+        StringBuilder body = new StringBuilder(marker).append('\n').append(HEADER);
+        if (!outcome.reviewed().isEmpty()) {
+            appendReviewed(body, outcome, inline.size(), general);
+        }
+        if (outcome.hasUnreviewed()) {
+            appendUnreviewed(body, outcome);
+        }
+        return new PrReview(body.toString(), inline);
+    }
+
+    private void placeIssues(ReviewedFile review, List<PrReviewComment> inline, StringBuilder general) {
+        String filename = review.file().filename();
+        Set<Integer> commentable = diffLineMapper.commentableLines(review.file().patch());
+        for (ReviewIssue issue : review.feedback().issues()) {
+            String text = EMOJI.get(issue.severity()) + " **" + issue.severity() + "** — " + issue.comment();
+            if (issue.line() != null && commentable.contains(issue.line())) {
+                inline.add(new PrReviewComment(filename, issue.line(), text));
+            } else {
+                general.append("- `").append(filename).append("` ").append(text).append('\n');
             }
         }
+    }
 
-        if (issueCount == 0) {
-            return new PrReview(NO_ISSUES, List.of());
+    private void appendReviewed(StringBuilder body, ReviewOutcome outcome, int inlineCount, StringBuilder general) {
+        int fileCount = outcome.reviewed().size();
+        if (inlineCount == 0 && general.isEmpty()) {
+            body.append(outcome.hasUnreviewed()
+                    ? "No issues in the " + fileCount + " file(s) that could be reviewed.\n"
+                    : "✅ No issues found in " + fileCount + " file(s).\n");
+            return;
         }
-        return new PrReview(buildBody(reviews, general, inline.size()), inline);
-    }
-
-    private boolean isInline(ReviewIssue issue, Set<Integer> commentable) {
-        return issue.line() != null && commentable.contains(issue.line());
-    }
-
-    private String inlineBody(ReviewIssue issue) {
-        return emoji(issue.severity()) + " **" + issue.severity() + "** — " + issue.comment();
-    }
-
-    private String generalLine(String filename, ReviewIssue issue) {
-        return "- `" + filename + "` " + emoji(issue.severity()) + " **"
-                + issue.severity() + "**: " + issue.comment() + "\n";
-    }
-
-    private String buildBody(List<ReviewedFile> reviews, StringBuilder general, int inlineCount) {
-        StringBuilder body = new StringBuilder(HEADER).append("\n\n");
-        body.append("Reviewed ").append(reviews.size()).append(" file(s); ")
+        body.append("Reviewed ").append(fileCount).append(" file(s); ")
                 .append(inlineCount).append(" inline comment(s).\n\n");
-        for (ReviewedFile review : reviews) {
+        for (ReviewedFile review : outcome.reviewed()) {
             body.append("- **").append(review.file().filename()).append("**: ")
                     .append(review.feedback().summary()).append('\n');
         }
-        if (general.length() > 0) {
+        if (!general.isEmpty()) {
             body.append("\n### General notes\n").append(general);
         }
-        return body.toString();
     }
 
-    private String emoji(Severity severity) {
-        return EMOJI.getOrDefault(severity, EMOJI.get(Severity.SUGGESTION));
+    private void appendUnreviewed(StringBuilder body, ReviewOutcome outcome) {
+        body.append("\n### ⚠️ Not reviewed\n");
+        appendFiles(body, outcome.failed(), "the AI review failed; it will be retried on the next push");
+        appendFiles(body, outcome.tooLarge(), "the diff is too large for GitHub to provide");
+        appendFiles(body, outcome.deferred(), "over the per-review file limit; covered on the next push");
+    }
+
+    private void appendFiles(StringBuilder body, List<FileDiff> files, String reason) {
+        if (files.isEmpty()) {
+            return;
+        }
+        body.append("- ").append(files.size()).append(" file(s): ").append(reason).append('\n');
+        files.stream().limit(MAX_LISTED_FILES)
+                .forEach(file -> body.append("  - `").append(file.filename()).append("`\n"));
+        if (files.size() > MAX_LISTED_FILES) {
+            body.append("  - …and ").append(files.size() - MAX_LISTED_FILES).append(" more\n");
+        }
     }
 }

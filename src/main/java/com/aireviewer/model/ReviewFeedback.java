@@ -15,18 +15,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 public record ReviewFeedback(String summary, List<ReviewIssue> issues, boolean approved) {
 
     public ReviewFeedback {
+        summary = summary == null ? "" : summary;
         issues = issues == null ? List.of() : List.copyOf(issues);
-    }
-
-    /**
-     * Fallback used when the model output cannot be parsed as valid JSON. Marks the
-     * change as not approved with no issues so the pipeline can proceed safely.
-     *
-     * @return a non-approving fallback feedback
-     */
-    public static ReviewFeedback fallback() {
-        return new ReviewFeedback("Automated review could not parse the model response.",
-                List.of(), false);
     }
 
     /**

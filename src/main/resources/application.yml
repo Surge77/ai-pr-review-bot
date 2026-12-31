@@ -75,7 +75,11 @@ app:
   audit:
     api-key: ${AUDIT_API_KEY:local-dev-key} # X-API-Key for /api/audit/**
   llm:
-    timeout-seconds: ${LLM_TIMEOUT_SECONDS:30}
+    timeout-seconds: ${LLM_TIMEOUT_SECONDS:60}  # per call, retries included
+    max-concurrency: ${LLM_MAX_CONCURRENCY:4}   # calls in flight at once, across all PRs
+  review:
+    max-files: ${REVIEW_MAX_FILES:300}          # per review; the rest is listed as not covered
+    max-duration: ${REVIEW_MAX_DURATION:10m}    # LLM time budget per review; drives max.poll.interval
 
 # ---- Actuator ----
 management:

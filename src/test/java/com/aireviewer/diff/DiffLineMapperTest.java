@@ -60,4 +60,16 @@ class DiffLineMapperTest {
     void ignores_preamble_without_hunk() {
         assertThat(mapper.commentableLines("no hunk header here\n+stray")).isEmpty();
     }
+
+    @Test
+    @DisplayName("rows carry the number of the line they occupy in the new file")
+    void rows_are_numbered_by_new_file_position() {
+        String patch = "@@ -5,2 +8,2 @@\n ctx\n-gone\n+new";
+
+        assertThat(mapper.rows(patch)).containsExactly(
+                new DiffRow(null, "@@ -5,2 +8,2 @@"),
+                new DiffRow(8, " ctx"),
+                new DiffRow(null, "-gone"),
+                new DiffRow(9, "+new"));
+    }
 }

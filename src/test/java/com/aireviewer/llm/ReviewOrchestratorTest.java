@@ -1,167 +1,171 @@
 package com.aireviewer.llm;
 
+import static com.aireviewer.TestData.event;
+import static com.aireviewer.TestData.file;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import java.time.Instant;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import com.aireviewer.audit.AuditLogService;
 import com.aireviewer.cache.CacheCheckService;
-import com.aireviewer.config.GitHubProperties;
+import com.aireviewer.config.ReviewProperties;
+import com.aireviewer.diff.DiffLineMapper;
 import com.aireviewer.diff.DiffParserService;
 import com.aireviewer.github.GitHubApiClient;
-import com.aireviewer.github.ReviewCommentAssembler;
+import com.aireviewer.github.ReviewPublisher;
 import com.aireviewer.model.FileDiff;
-import com.aireviewer.model.PrReview;
-import com.aireviewer.model.PullRequestEvent;
 import com.aireviewer.model.ReviewFeedback;
+import com.aireviewer.model.ReviewOutcome;
+import com.aireviewer.model.ReviewedFile;
 import com.aireviewer.websocket.ReviewProgressPublisher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class ReviewOrchestratorTest {
 
+    private static final FileDiff A = file("A.java");
+    private static final FileDiff B = file("B.java");
+    private static final ReviewFeedback CLEAN = new ReviewFeedback("ok", List.of(), true);
+
     @Mock private GitHubApiClient gitHubApiClient;
-    @Mock private DiffParserService diffParserService;
     @Mock private CacheCheckService cacheCheckService;
-    @Mock private LLMReviewService llmReviewService;
+    @Mock private FileReviewer fileReviewer;
+    @Mock private ReviewPublisher reviewPublisher;
     @Mock private AuditLogService auditLogService;
-    @Mock private ReviewCommentAssembler reviewCommentAssembler;
     @Mock private ReviewProgressPublisher progressPublisher;
 
-    private static final PrReview ASSEMBLED = new PrReview("body", List.of());
-
-    private ReviewOrchestrator orchestrator(boolean postComments) {
-        lenient().when(reviewCommentAssembler.assemble(any())).thenReturn(ASSEMBLED);
-        GitHubProperties props = new GitHubProperties("https://api.github.com", "tok", postComments);
-        return new ReviewOrchestrator(gitHubApiClient, diffParserService, cacheCheckService,
-                llmReviewService, auditLogService, reviewCommentAssembler, props, progressPublisher);
+    private void process(int maxFiles, Duration maxDuration, FileDiff... files) {
+        when(gitHubApiClient.fetchChangedFiles(event())).thenReturn(List.of(files));
+        ReviewProperties properties = new ReviewProperties(maxFiles, 12_000, maxDuration);
+        new ReviewOrchestrator(gitHubApiClient, new DiffParserService(new DiffLineMapper(), properties),
+                cacheCheckService, fileReviewer, reviewPublisher, auditLogService, progressPublisher, properties)
+                .process(event());
     }
 
-    private static PullRequestEvent event() {
-        return new PullRequestEvent(7, "octo/repo", "octo", "headsha", "basesha",
-                "url", "opened", "octo", "d-1", Instant.parse("2026-05-30T00:00:00Z"));
+    private void process(FileDiff... files) {
+        process(300, Duration.ofSeconds(30), files);
     }
 
-    private static FileDiff file(String name) {
-        return new FileDiff(name, "modified", "@@ p @@", "sha", 1, 0);
+    private void reviewSucceeds(FileDiff file) {
+        when(fileReviewer.review(event(), file)).thenReturn(Optional.of(new ReviewedFile(file, CLEAN)));
     }
 
-    @Test
-    void splits_repo_full_name_and_fetches_files() {
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of());
-
-        orchestrator(true).process(event());
-
-        verify(gitHubApiClient).fetchChangedFiles("octo", "repo", 7);
+    private ReviewOutcome published() {
+        ArgumentCaptor<ReviewOutcome> outcome = ArgumentCaptor.forClass(ReviewOutcome.class);
+        verify(reviewPublisher).publish(eq(event()), outcome.capture());
+        return outcome.getValue();
     }
 
     @Test
-    void reviews_a_cache_miss_then_audits_and_caches() {
-        FileDiff f = file("A.java");
-        ReviewFeedback fb = new ReviewFeedback("ok", List.of(), true);
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(f));
-        when(diffParserService.isReviewable(f)).thenReturn(true);
-        when(cacheCheckService.isAlreadyReviewed("octo/repo", f)).thenReturn(false);
-        when(llmReviewService.review("A.java", f.patch())).thenReturn(Optional.of(fb));
+    void publishes_reviewed_files_in_order_and_streams_progress() {
+        reviewSucceeds(A);
+        reviewSucceeds(B);
 
-        orchestrator(true).process(event());
+        process(A, B);
 
-        verify(auditLogService).recordReviewed(eq(event()), eq(f), eq(fb));
-        verify(cacheCheckService).markReviewed("octo/repo", f);
+        assertThat(published().reviewed()).extracting(ReviewedFile::file).containsExactly(A, B);
+        verify(progressPublisher).started(event(), 2);
+        verify(progressPublisher).fileReviewed(eq(event()), eq("A.java"), eq(2), anyInt());
+        verify(progressPublisher).fileReviewed(eq(event()), eq("B.java"), eq(2), anyInt());
+        verify(progressPublisher).completed(eq(event()), eq(2), eq(2), anyString());
     }
 
     @Test
-    void cache_hit_records_skipped_and_does_not_call_llm() {
-        FileDiff f = file("B.java");
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(f));
-        when(diffParserService.isReviewable(f)).thenReturn(true);
-        when(cacheCheckService.isAlreadyReviewed("octo/repo", f)).thenReturn(true);
+    void files_already_covered_by_a_posted_review_are_skipped() {
+        when(cacheCheckService.isPosted(event(), A)).thenReturn(true);
 
-        orchestrator(true).process(event());
+        process(A);
 
-        verify(auditLogService).recordSkipped(eq(event()), eq(f));
-        verifyNoInteractions(llmReviewService);
+        verify(auditLogService).recordSkipped(event(), A);
+        verifyNoInteractions(fileReviewer);
+        assertThat(published().isEmpty()).isTrue();
     }
 
     @Test
-    void llm_failure_records_file_failure() {
-        FileDiff f = file("C.java");
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(f));
-        when(diffParserService.isReviewable(f)).thenReturn(true);
-        when(cacheCheckService.isAlreadyReviewed("octo/repo", f)).thenReturn(false);
-        when(llmReviewService.review("C.java", f.patch())).thenReturn(Optional.empty());
+    void a_failed_file_is_audited_and_reported_without_stopping_the_others() {
+        when(fileReviewer.review(event(), A)).thenReturn(Optional.empty());
+        reviewSucceeds(B);
 
-        orchestrator(true).process(event());
+        process(A, B);
 
-        verify(auditLogService).recordFileFailure(eq(event()), eq(f));
-        verify(cacheCheckService, never()).markReviewed("octo/repo", f);
+        ReviewOutcome outcome = published();
+        assertThat(outcome.failed()).containsExactly(A);
+        assertThat(outcome.reviewed()).extracting(ReviewedFile::file).containsExactly(B);
+        verify(auditLogService).recordFileFailure(event(), A);
+        verify(progressPublisher).fileFailed(eq(event()), eq("A.java"), eq(2), anyInt());
     }
 
     @Test
-    void non_reviewable_file_is_skipped_entirely() {
-        FileDiff binary = file("img.png");
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(binary));
-        when(diffParserService.isReviewable(binary)).thenReturn(false);
+    void binary_files_are_ignored_but_omitted_patches_are_reported() {
+        FileDiff binary = new FileDiff("img.png", "added", null, "s", 0, 0);
+        FileDiff huge = new FileDiff("dump.sql", "added", null, "s", 40_000, 0);
 
-        orchestrator(true).process(event());
+        process(binary, huge);
 
-        verifyNoInteractions(llmReviewService, cacheCheckService, auditLogService);
-        verify(gitHubApiClient, never()).postReview(any(), any(), eq(7), any(), any());
+        assertThat(published()).isEqualTo(new ReviewOutcome(List.of(), List.of(), List.of(huge), List.of()));
+        verifyNoInteractions(fileReviewer, auditLogService);
     }
 
     @Test
-    void posts_one_consolidated_review_for_reviewed_files() {
-        FileDiff f = file("A.java");
-        ReviewFeedback fb = new ReviewFeedback("ok", List.of(), true);
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(f));
-        when(diffParserService.isReviewable(f)).thenReturn(true);
-        when(cacheCheckService.isAlreadyReviewed("octo/repo", f)).thenReturn(false);
-        when(llmReviewService.review("A.java", f.patch())).thenReturn(Optional.of(fb));
+    void files_over_the_limit_are_deferred() {
+        reviewSucceeds(A);
 
-        orchestrator(true).process(event());
+        process(1, Duration.ofSeconds(30), A, B);
 
-        verify(reviewCommentAssembler).assemble(any());
-        verify(gitHubApiClient).postReview("octo", "repo", 7, "headsha", ASSEMBLED);
+        assertThat(published().deferred()).containsExactly(B);
+        verify(fileReviewer, never()).review(event(), B);
     }
 
     @Test
-    void streams_progress_for_started_reviewed_and_completed() {
-        FileDiff f = file("A.java");
-        ReviewFeedback fb = new ReviewFeedback("ok", List.of(), true);
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(f));
-        when(diffParserService.isReviewable(f)).thenReturn(true);
-        when(cacheCheckService.isAlreadyReviewed("octo/repo", f)).thenReturn(false);
-        when(llmReviewService.review("A.java", f.patch())).thenReturn(Optional.of(fb));
+    void files_are_reviewed_in_parallel() {
+        CountDownLatch bothRunning = new CountDownLatch(2);
+        when(fileReviewer.review(eq(event()), any())).thenAnswer(call -> {
+            bothRunning.countDown();
+            return bothRunning.await(10, TimeUnit.SECONDS)
+                    ? Optional.of(new ReviewedFile(call.getArgument(1), CLEAN)) : Optional.empty();
+        });
 
-        orchestrator(true).process(event());
+        process(A, B);
 
-        verify(progressPublisher).started(event(), 1);
-        verify(progressPublisher).fileReviewed(event(), "A.java", 1, 1);
-        verify(progressPublisher).completed(eq(event()), eq(1), eq(1), any());
+        assertThat(published().reviewed()).hasSize(2);
     }
 
     @Test
-    void dry_run_assembles_but_does_not_post() {
-        FileDiff f = file("A.java");
-        ReviewFeedback fb = new ReviewFeedback("ok", List.of(), true);
-        when(gitHubApiClient.fetchChangedFiles("octo", "repo", 7)).thenReturn(List.of(f));
-        when(diffParserService.isReviewable(f)).thenReturn(true);
-        when(cacheCheckService.isAlreadyReviewed("octo/repo", f)).thenReturn(false);
-        when(llmReviewService.review("A.java", f.patch())).thenReturn(Optional.of(fb));
+    void files_unfinished_when_the_time_budget_ends_count_as_failed() {
+        reviewSucceeds(A);
+        when(fileReviewer.review(event(), B)).thenAnswer(call -> {
+            Thread.sleep(20_000);
+            return Optional.empty();
+        });
 
-        orchestrator(false).process(event());
+        process(300, Duration.ofMillis(500), A, B);
 
-        verify(gitHubApiClient, never()).postReview(any(), any(), eq(7), any(), any());
+        assertThat(published().failed()).containsExactly(B);
+        assertThat(published().reviewed()).hasSize(1);
+    }
+
+    @Test
+    void infrastructure_errors_propagate_so_the_event_is_retried() {
+        when(fileReviewer.review(event(), A)).thenThrow(new IllegalStateException("database down"));
+
+        assertThatThrownBy(() -> process(A)).hasRootCauseMessage("database down");
+        verifyNoInteractions(reviewPublisher);
     }
 }

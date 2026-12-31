@@ -1,6 +1,9 @@
 package com.aireviewer.llm;
 
+import java.util.Optional;
+
 import com.aireviewer.model.ReviewFeedback;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -8,11 +11,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 /**
- * Parses the LLM's textual response into {@link ReviewFeedback}.
- *
- * <p>LLMs frequently wrap JSON in prose or markdown code fences, so the parser
- * extracts the outermost JSON object before parsing. Any failure yields
- * {@link ReviewFeedback#fallback()} rather than throwing.
+ * Parses raw LLM output into {@link ReviewFeedback}. Tolerant of markdown fences and
+ * surrounding prose, but never guesses: output without an {@code issues} list is
+ * reported as unparseable, because "no answer" must not look like "no issues".
  */
 @Slf4j
 @Component
@@ -25,19 +26,24 @@ public class ReviewFeedbackParser {
      * Parses raw model output into structured feedback.
      *
      * @param raw the model's response text
-     * @return parsed feedback, or a non-approving fallback if it cannot be parsed
+     * @return the feedback, or empty if the output is not a usable review
      */
-    public ReviewFeedback parse(String raw) {
+    public Optional<ReviewFeedback> parse(String raw) {
         String json = extractJsonObject(raw);
         if (json == null) {
-            log.warn("LLM response contained no JSON object; using fallback");
-            return ReviewFeedback.fallback();
+            log.warn("LLM response contained no JSON object");
+            return Optional.empty();
         }
         try {
-            return objectMapper.readValue(json, ReviewFeedback.class);
+            JsonNode root = objectMapper.readTree(json);
+            if (!root.path("issues").isArray()) {
+                log.warn("LLM response has no issues list");
+                return Optional.empty();
+            }
+            return Optional.of(objectMapper.treeToValue(root, ReviewFeedback.class));
         } catch (Exception e) {
-            log.warn("Failed to parse LLM JSON ({}); using fallback", e.getMessage());
-            return ReviewFeedback.fallback();
+            log.warn("Failed to parse LLM JSON ({})", e.getMessage());
+            return Optional.empty();
         }
     }
 

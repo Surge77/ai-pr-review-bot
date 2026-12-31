@@ -28,7 +28,7 @@ public class ReviewFailedConsumer {
     @KafkaListener(
             topics = KafkaTopics.REVIEW_FAILED,
             groupId = "pr-review-dlt-group",
-            containerFactory = "reviewListenerContainerFactory")
+            containerFactory = "deadLetterListenerContainerFactory")
     public void onFailedMessage(PullRequestEvent event, Acknowledgment ack) {
         log.error("Dead-lettered PR event repo={} pr={} delivery={} - recording FAILED",
                 event.repoFullName(), event.prNumber(), event.deliveryId());

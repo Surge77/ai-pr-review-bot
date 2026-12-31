@@ -58,6 +58,7 @@ class KafkaPipelineIT {
         registry.add("spring.data.redis.host", redis::getHost);
         registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
         registry.add("spring.ai.openai.api-key", () -> "test-key");
+        registry.add("app.kafka.retry-interval", () -> "100ms");
     }
 
     // Override the @Primary orchestrator specifically — the consumer injects it by

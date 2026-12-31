@@ -9,9 +9,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 A GitHub PR is opened → the bot validates the webhook, fetches the diff, skips
-files it has already reviewed (Redis cache), asks an LLM to review each changed
-file, posts inline comments back to the PR, records an audit trail, and streams
-live progress to a dashboard over WebSocket.
+files whose review is already on the PR (Redis cache), asks an LLM to review each
+changed file, posts inline comments back to the PR, records an audit trail, and
+streams live progress to a dashboard over WebSocket. Files it could not review are
+named in the posted review; they are never reported as clean.
 
 ---
 
@@ -35,31 +36,31 @@ GitHub PR opened / synchronized
 └──────────┬───────────┘                                         │
            ▼                                                     │
 ┌──────────────────────┐   GET /repos/.../pulls/{n}/files        │
-│  GitHubApiClient +    │   rate-limit aware (RestClient)         │
-│  DiffParserService    │   chunk large patches                  │
+│  GitHubApiClient +    │   all pages, rate-limit aware           │
+│  DiffParserService    │   line-numbered chunks                  │
 └──────────┬───────────┘                                         │
            ▼                                                     │
 ┌──────────────────────┐   SHA-256(patch) key, TTL 7d            │
-│  CacheCheckService    │   hit → SKIP (no LLM)  ·  fail-open     │
+│  CacheCheckService    │   already posted → SKIP  ·  fail-open   │
 └──────────┬───────────┘                                         │
            ▼                                                     │
 ┌──────────────────────┐   Spring AI ChatClient                  │
-│  LLMReviewService     │   structured ReviewFeedback (JSON)      │
+│  LLMReviewService     │   files in parallel, JSON feedback      │
 └──────────┬───────────┘                                         │
            ▼                                                     │
 ┌──────────────────────┐   inline + summary comments             │
-│  GitHubCommentService │   422 → general · 403 → backoff         │
+│  ReviewPublisher      │   422 → in body · 403/429 → wait, retry │
 └──────────┬───────────┘                                         │
            ▼                                                     ▼
 ┌──────────────────────┐                          ┌──────────────────────┐
-│   AuditLogService     │  PostgreSQL (Flyway)     │  WebSocketPublisher   │
-│   review_audit_log    │                          │  /topic/review-progress│
+│   AuditLogService     │  PostgreSQL (Flyway)     │ ReviewProgressPublisher│
+│   review_audit_log    │                          │ /topic/progress       │
 └──────────────────────┘                          └──────────────────────┘
 ```
 
 **Tech stack:** Java 21 (virtual threads) · Spring Boot 3.4 · Spring AI ·
 Apache Kafka (KRaft) · Redis · PostgreSQL + Flyway · Spring WebSocket/STOMP ·
-Testcontainers · WireMock · JUnit 5 + Mockito · Lombok · MapStruct · Docker Compose.
+Testcontainers · WireMock · JUnit 5 + Mockito · Lombok · Docker Compose.
 
 **LLM provider is swappable via config only** — `local` profile uses
 [Groq](https://console.groq.com) (free), `prod` uses
@@ -133,7 +134,11 @@ Watch progress live at `/dashboard.html` and the audit trail at `/api/audit/...`
 | `SPRING_PROFILES_ACTIVE` | no              | `local`                                   | `local` (Groq) or `prod` (Gemini)                  |
 | `GROQ_API_KEY`           | local profile   | —                                         | Groq API key (free tier)                           |
 | `GEMINI_API_KEY`         | prod profile    | —                                         | Google Gemini API key (free tier)                  |
-| `LLM_MODEL`              | no              | `qwen-2.5-coder-32b` / `gemini-2.0-flash` | Chat model id for the active provider              |
+| `LLM_MODEL`              | no              | `openai/gpt-oss-120b` / `gemini-3.5-flash` | Chat model id for the active provider             |
+| `LLM_TIMEOUT_SECONDS`    | no              | `60`                                      | Limit per LLM call, retries included               |
+| `LLM_MAX_CONCURRENCY`    | no              | `4`                                       | LLM calls in flight at once, across all PRs        |
+| `REVIEW_MAX_FILES`       | no              | `300`                                     | Files per review; the rest wait for the next push  |
+| `REVIEW_MAX_DURATION`    | no              | `10m`                                     | LLM time budget per review                         |
 | `GITHUB_TOKEN`           | yes (runtime)   | —                                         | PAT with `pull_requests` read+write                |
 | `GITHUB_API_BASE_URL`    | no              | `https://api.github.com`                  | Override for GitHub Enterprise                     |
 | `GITHUB_WEBHOOK_SECRET`  | yes (runtime)   | —                                         | HMAC-SHA256 shared secret for webhook validation   |

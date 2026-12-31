@@ -20,7 +20,7 @@ class PromptTemplateLoaderTest {
     void renders_filename_and_patch_while_preserving_json_braces() {
         String prompt = loader.render("src/Main.java", "@@ -1 +1 @@\n-old\n+new");
 
-        assertThat(prompt).contains("file: src/Main.java");
+        assertThat(prompt).contains("for this file: src/Main.java");
         assertThat(prompt).contains("+new");
         // JSON skeleton braces from the template survive substitution
         assertThat(prompt).contains("\"summary\":")

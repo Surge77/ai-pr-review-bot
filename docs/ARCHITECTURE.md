@@ -18,15 +18,15 @@ consumers, and isolate poison messages in a dead-letter topic.
 |--------------|--------------------------------------------------------------------------------|
 | `webhook`    | Raw-body capture, HMAC-SHA256 validation, event filtering, Kafka handoff.      |
 | `kafka`      | Producer (keyed JSON), consumer (manual commit, retry+backoff), dead-letter.   |
-| `github`     | `RestClient` to GitHub: fetch PR files, post comments, rate-limit backoff.     |
-| `diff`       | Parse PR files into per-file chunks; filter binaries; chunk large patches.     |
-| `cache`      | SHA-256 keyed Redis lookups to skip unchanged files; fail-open on Redis down.  |
-| `llm`        | Spring AI `ChatClient` + structured prompt; parse to `ReviewFeedback`.         |
+| `github`     | `RestClient` to GitHub: fetch PR files, assemble and post reviews, rate limits. |
+| `diff`       | Number diff lines, split large patches into chunks, filter binaries.           |
+| `cache`      | Remember feedback and what is already posted, per PR and diff hash; fail-open. |
+| `llm`        | Orchestrate a review; call the model via Spring AI; parse `ReviewFeedback`.    |
 | `audit`      | Persist one row per file to PostgreSQL; paginated reporting + stats endpoints.  |
 | `websocket`  | STOMP config + publisher streaming per-stage progress to the dashboard.        |
 | `health`     | Aggregate `/health` endpoint probing DB, Redis, Kafka.                          |
 | `config`     | Typed config properties, OpenAPI metadata, shared beans.                        |
-| `model`      | JPA entities, Kafka event payloads, DTOs, `ApiResponse<T>` envelope.            |
+| `model`      | JPA entity, Kafka event payload, review records, API DTOs.                     |
 | `exception`  | Exception types + global `@ControllerAdvice`.                                   |
 
 ## Key decisions
@@ -37,16 +37,48 @@ The OpenAI, Groq, and Gemini APIs are all OpenAI-compatible. By using Spring AI'
 swapping providers is a profile change — no code or dependency change. `local`
 targets Groq (free, fast); `prod` targets Gemini (free tier).
 
-### Cache: fail-open, not fail-closed
+### No answer is never "no issues"
+The all-clear appears only if every file was reviewed and none has an issue. A
+model answer without an `issues` list counts as a failure, not as an empty review.
+Files that failed, whose diff GitHub left out because of its size, or that exceed
+the per-review limit are listed in the posted review.
+
+### Line numbers come from us, not from the model
+Models are bad at counting lines in a raw diff. `DiffLineMapper` numbers every row
+with its position in the new file, the prompt shows those numbers, and the same
+mapping decides which lines can carry an inline comment. Large patches are split
+between rows, and since each row carries its number, chunks need no offsets.
+
+### Cache: two facts, fail-open
+For each PR and file diff, Redis holds the LLM feedback and, separately, a marker
+that a review covering it is on the PR. Files are skipped only on the marker, which
+is written after GitHub accepted the review. If posting fails, the retry finds the
+feedback, posts it, and pays for no second LLM call. New files are cached like any
+other; their status stays `added` for the life of the PR.
+
 The cache is an optimization, not a source of truth. If Redis is unavailable we
-review the file anyway and log a warning. Reviewing twice is cheap; *not*
-reviewing because of a cache hiccup is a real failure. New files (`status=added`)
-always bypass the cache.
+review the file anyway and log a warning.
 
 ### At-least-once with a dead-letter topic
-The consumer commits offsets manually after successful processing and retries
-with exponential backoff. Messages that still fail land on `pr.review.failed`,
-where they are logged and the corresponding audit record is marked `FAILED`.
+The consumer commits offsets manually after successful processing. LLM failures
+affect only their own file; GitHub and database failures propagate and the event is
+retried after 1s, 4s, and 16s. Events that still fail land on `pr.review.failed`,
+where they are logged and recorded as `FAILED`. Errors a retry cannot fix (bad
+token, deleted PR) go there directly. The dead-letter consumer retries in place and
+never publishes back to its own topic.
+
+At-least-once means a review can be attempted twice. If the process dies after
+GitHub accepted a review but before that was recorded, the retry would post it
+again. Each review therefore carries an invisible marker with the delivery id, and
+cached feedback is posted only if no review on the PR has it.
+
+### Parallelism and the poll interval
+Files are reviewed in parallel on virtual threads. A semaphore shared by all PRs
+caps the LLM calls in flight, because the provider's rate limit is the scarce
+resource. Each review has a time budget (`app.review.max-duration`); files not done
+by then count as failed. Kafka's `max.poll.interval.ms` is derived from that budget,
+so a slow PR cannot get the consumer evicted and its event reviewed twice. The price
+is that a consumer that hangs without crashing is noticed later.
 
 ### Idempotency
 GitHub redelivers webhooks. Each delivery carries an `X-GitHub-Delivery` id which

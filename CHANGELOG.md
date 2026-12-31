@@ -5,6 +5,34 @@ All notable changes to this project are documented here. Format loosely follows
 [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed — review pipeline
+- Default models: Groq and Gemini retired `llama-3.3-70b-versatile` and `gemini-2.0-flash`,
+  so every review failed. Now `openai/gpt-oss-120b` and `gemini-3.5-flash`.
+- An unusable model answer, or files whose review failed, no longer lead to
+  "✅ No issues found". Failures are not cached, and the posted review names every file
+  it does not cover.
+- Reviews are no longer lost when GitHub rejects or times out on the post: files are
+  marked as covered only after GitHub accepted the review, and the retry reuses the
+  stored feedback. A delivery marker prevents posting the same review twice.
+- Unchanged new files are no longer reviewed and commented on again with every push.
+- PRs with more than 100 files are fetched completely, and large patches are split into
+  chunks (the chunking code existed but was never called).
+- LLM rate limits (429) are retried; Spring AI does not do so by default.
+- Inline comments GitHub rejects (422) are posted in the review body instead; 403/429
+  rate limits are waited out as GitHub instructs.
+- Issues without a severity no longer crash the review.
+- Dead-lettered events are committed, so a restart does not process them again, and a
+  database outage no longer makes the dead-letter consumer republish to its own topic.
+### Changed
+- The prompt shows each diff row with its line number in the new file, and marks the
+  diff as untrusted data.
+- Files are reviewed in parallel, with a shared cap on LLM calls and a time budget per
+  review. `max.poll.interval.ms` is derived from the budget.
+- Kafka retries wait 1s, 4s, 16s (was 0.2s, 0.4s, 0.8s).
+- `LLM_TIMEOUT_SECONDS` defaults to 60 and includes retries. New: `LLM_MAX_CONCURRENCY`,
+  `REVIEW_MAX_FILES`, `REVIEW_MAX_DURATION`.
+- Spring Boot 3.4.1 → 3.4.13. Removed the unused MapStruct dependency.
+- CI also runs on pull requests that target another branch than `main`.
 
 ## [0.1.1] - 2026-05-30
 ### Fixed

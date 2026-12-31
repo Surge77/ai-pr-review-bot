@@ -39,4 +39,13 @@ public record PullRequestEvent(
     public String partitionKey() {
         return repoFullName + "#" + prNumber;
     }
+
+    /**
+     * Repository name without its owner.
+     *
+     * @return the {@code repo} part of {@code owner/repo}
+     */
+    public String repoName() {
+        return repoFullName.substring(repoFullName.indexOf('/') + 1);
+    }
 }

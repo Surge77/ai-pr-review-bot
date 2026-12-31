@@ -3,42 +3,30 @@ package com.aireviewer.diff;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.aireviewer.config.ReviewProperties;
 import com.aireviewer.model.DiffChunk;
 import com.aireviewer.model.FileDiff;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 /**
- * Turns the raw changed files of a PR into reviewable {@link DiffChunk}s: filters
- * out files with no usable patch (binary or empty), and splits oversized patches
- * into overlapping chunks so each fits comfortably in the LLM context window.
+ * Turns a changed file into {@link DiffChunk}s for the LLM. Every row is prefixed
+ * with its line number in the new file, so the model reads line numbers instead of
+ * counting them. Large patches are split between rows, never inside one, and each
+ * continuation repeats its hunk header.
  */
 @Service
+@RequiredArgsConstructor
 public class DiffParserService {
 
-    /** Patches longer than this (chars, ~token proxy) are split into chunks. */
-    static final int MAX_PATCH_CHARS = 3000;
-    /** Size of each chunk when splitting. */
-    static final int CHUNK_SIZE = 2500;
-    /** Overlap between consecutive chunks to preserve context across the cut. */
-    static final int CHUNK_OVERLAP = 200;
+    /** Rows longer than this (minified code, data blobs) are cut short. */
+    static final int MAX_ROW_CHARS = 1_000;
+    static final String TRUNCATED = " …[line truncated]";
+    static final String CONTINUED = " (continued)";
 
-    /**
-     * Parses changed files into reviewable chunks, skipping non-reviewable files.
-     *
-     * @param files the changed files fetched from GitHub
-     * @return ordered chunks across all reviewable files
-     */
-    public List<DiffChunk> toReviewableChunks(List<FileDiff> files) {
-        List<DiffChunk> chunks = new ArrayList<>();
-        for (FileDiff file : files) {
-            if (!isReviewable(file)) {
-                continue;
-            }
-            chunks.addAll(chunkFile(file));
-        }
-        return chunks;
-    }
+    private final DiffLineMapper lineMapper;
+    private final ReviewProperties properties;
 
     /**
      * Whether a file has a patch worth reviewing (non-binary, non-empty).
@@ -50,30 +38,63 @@ public class DiffParserService {
         return file != null && StringUtils.hasText(file.patch());
     }
 
-    private List<DiffChunk> chunkFile(FileDiff file) {
-        List<String> parts = split(file.patch());
-        List<DiffChunk> result = new ArrayList<>(parts.size());
-        for (int i = 0; i < parts.size(); i++) {
-            result.add(new DiffChunk(file.filename(), file.status(), file.sha(),
-                    i, parts.size(), parts.get(i)));
-        }
-        return result;
+    /**
+     * Whether GitHub left out the patch of a text file because the diff is too
+     * large. Binary files also have no patch, but report zero changed lines.
+     *
+     * @param file the changed file
+     * @return {@code true} if lines changed but no patch was returned
+     */
+    public boolean isPatchOmitted(FileDiff file) {
+        return !isReviewable(file) && file.additions() + file.deletions() > 0;
     }
 
-    private List<String> split(String patch) {
-        if (patch.length() <= MAX_PATCH_CHARS) {
-            return List.of(patch);
+    /**
+     * Splits a file's patch into line-numbered chunks that fit the LLM context.
+     *
+     * @param file a reviewable file
+     * @return the chunks in order; a single chunk for small patches
+     */
+    public List<DiffChunk> toChunks(FileDiff file) {
+        List<String> parts = split(lineMapper.rows(file.patch()));
+        List<DiffChunk> chunks = new ArrayList<>(parts.size());
+        for (int i = 0; i < parts.size(); i++) {
+            chunks.add(new DiffChunk(file.filename(), file.status(), file.sha(),
+                    i, parts.size(), parts.get(i)));
         }
+        return chunks;
+    }
+
+    private List<String> split(List<DiffRow> rows) {
         List<String> parts = new ArrayList<>();
-        int start = 0;
-        while (start < patch.length()) {
-            int end = Math.min(start + CHUNK_SIZE, patch.length());
-            parts.add(patch.substring(start, end));
-            if (end >= patch.length()) {
-                break;
+        StringBuilder current = new StringBuilder();
+        String hunkHeader = null;
+        for (DiffRow row : rows) {
+            String rendered = render(row);
+            if (row.isHunkHeader()) {
+                hunkHeader = rendered;
             }
-            start = end - CHUNK_OVERLAP;
+            if (!current.isEmpty() && current.length() + rendered.length() >= properties.maxChunkChars()) {
+                parts.add(current.toString());
+                current.setLength(0);
+                if (hunkHeader != null && !row.isHunkHeader()) {
+                    current.append(hunkHeader).append(CONTINUED).append('\n');
+                }
+            }
+            current.append(rendered).append('\n');
         }
+        parts.add(current.toString());
         return parts;
+    }
+
+    private String render(DiffRow row) {
+        String text = row.text().length() > MAX_ROW_CHARS
+                ? row.text().substring(0, MAX_ROW_CHARS) + TRUNCATED
+                : row.text();
+        if (row.isHunkHeader()) {
+            return text;
+        }
+        String number = row.newLine() == null ? "" : row.newLine().toString();
+        return "%6s | %s".formatted(number, text);
     }
 }

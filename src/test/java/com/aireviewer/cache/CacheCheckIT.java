@@ -1,8 +1,14 @@
 package com.aireviewer.cache;
 
+import static com.aireviewer.TestData.event;
+import static com.aireviewer.TestData.file;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+
 import com.aireviewer.model.FileDiff;
+import com.aireviewer.model.ReviewFeedback;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.redis.testcontainers.RedisContainer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -13,8 +19,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * Cache behavior against a real Redis (Testcontainers): an identical diff is a hit
- * after being marked, while {@code added} files always bypass. Requires Docker.
+ * Cache behavior against a real Redis (Testcontainers): what is stored can be read
+ * back, and only posted files count as posted. Requires Docker.
  */
 @Tag("integration")
 class CacheCheckIT {
@@ -32,7 +38,7 @@ class CacheCheckIT {
         connectionFactory.afterPropertiesSet();
         StringRedisTemplate template = new StringRedisTemplate(connectionFactory);
         template.afterPropertiesSet();
-        service = new CacheCheckService(template, new CacheKeyStrategy());
+        service = new CacheCheckService(template, new CacheKeyStrategy(), new ObjectMapper());
     }
 
     @AfterAll
@@ -41,25 +47,26 @@ class CacheCheckIT {
         redis.stop();
     }
 
-    private static FileDiff file(String name, String status, String patch) {
-        return new FileDiff(name, status, patch, "sha", 1, 0);
+    @Test
+    void a_file_is_posted_only_after_being_marked() {
+        FileDiff modified = file("src/A.java");
+        FileDiff added = file("src/New.java", "added", "@@ -0,0 +1 @@\n+new");
+
+        assertThat(service.isPosted(event(), modified)).isFalse();
+        service.markPosted(event(), List.of(modified, added));
+
+        assertThat(service.isPosted(event(), modified)).isTrue();
+        assertThat(service.isPosted(event(), added)).isTrue();
     }
 
     @Test
-    void identical_diff_is_a_hit_after_being_marked_reviewed() {
-        FileDiff f = file("src/A.java", "modified", "@@ patch A @@");
+    void stored_feedback_does_not_count_as_posted() {
+        FileDiff file = file("src/B.java");
+        ReviewFeedback feedback = new ReviewFeedback("ok", List.of(), true);
 
-        assertThat(service.isAlreadyReviewed("octo/repo", f)).isFalse();
-        service.markReviewed("octo/repo", f);
-        assertThat(service.isAlreadyReviewed("octo/repo", f)).isTrue();
-    }
+        service.storeFeedback(event(), file, feedback);
 
-    @Test
-    void added_file_bypasses_cache_even_after_marking() {
-        FileDiff f = file("src/New.java", "added", "@@ new file @@");
-
-        service.markReviewed("octo/repo", f);
-
-        assertThat(service.isAlreadyReviewed("octo/repo", f)).isFalse();
+        assertThat(service.findFeedback(event(), file)).contains(feedback);
+        assertThat(service.isPosted(event(), file)).isFalse();
     }
 }

@@ -54,6 +54,15 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 20s   # bound graceful-shutdown draining
 
+  ai:
+    retry:
+      on-http-codes: 429              # rate limits are 4xx, which Spring AI does not retry by default
+      max-attempts: 4
+      backoff:                        # waits 3s, 9s, 27s: outlasts most of a per-minute rate window
+        initial-interval: 3s
+        multiplier: 3
+        max-interval: 30s
+
 # ---- Server ----
 server:
   shutdown: graceful              # drain in-flight requests before exit
@@ -75,7 +84,11 @@ app:
   audit:
     api-key: ${AUDIT_API_KEY:local-dev-key} # X-API-Key for /api/audit/**
   llm:
-    timeout-seconds: ${LLM_TIMEOUT_SECONDS:30}
+    timeout-seconds: ${LLM_TIMEOUT_SECONDS:60}  # per call, retries included
+    max-concurrency: ${LLM_MAX_CONCURRENCY:4}   # calls in flight at once, across all PRs
+  review:
+    max-files: ${REVIEW_MAX_FILES:300}          # per review; the rest is listed as not covered
+    max-duration: ${REVIEW_MAX_DURATION:10m}    # LLM time budget per review; drives max.poll.interval
 
 # ---- Actuator ----
 management:
@@ -115,7 +128,7 @@ spring:
       chat:
         completions-path: /chat/completions   # base-url already ends in /v1; avoid doubling it
         options:
-          model: ${LLM_MODEL:llama-3.3-70b-versatile}
+          model: ${LLM_MODEL:openai/gpt-oss-120b}
           temperature: 0.1
 
 ---
@@ -135,7 +148,7 @@ spring:
       chat:
         completions-path: /chat/completions   # base-url ends in /openai; avoid the default /v1 prefix
         options:
-          model: ${LLM_MODEL:gemini-2.0-flash}
+          model: ${LLM_MODEL:gemini-3.5-flash}
           temperature: 0.1
   jpa:
     properties:

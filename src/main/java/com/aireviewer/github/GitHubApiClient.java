@@ -1,11 +1,14 @@
 package com.aireviewer.github;
 
-import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 
 import com.aireviewer.model.FileDiff;
 import com.aireviewer.model.PrReview;
 import com.aireviewer.model.PrReviewComment;
+import com.aireviewer.model.PullRequestEvent;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -13,87 +16,118 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
 /**
- * Client for the GitHub REST API. Authenticates via the configured PAT and is
- * rate-limit aware: when the remaining quota is low it backs off until the
- * reported reset time before returning, so subsequent calls are not throttled.
+ * Client for the GitHub REST API: reads a PR's changed files and posts reviews.
+ * Authenticates via the configured PAT; rate limits are handled by
+ * {@link GitHubRateLimitGuard}. Failures propagate, so the Kafka consumer can retry.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class GitHubApiClient {
 
-    private static final String FILES_PATH = "/repos/{owner}/{repo}/pulls/{number}/files?per_page=100";
-    private static final String REVIEWS_PATH = "/repos/{owner}/{repo}/pulls/{number}/reviews";
+    private static final String PULL_PATH = "/repos/{owner}/{repo}/pulls/{number}";
+    private static final String FILES_PATH = PULL_PATH + "/files?per_page=100&page={page}";
+    private static final String REVIEWS_PATH = PULL_PATH + "/reviews";
+    private static final String REVIEWS_PAGE_PATH = REVIEWS_PATH + "?per_page=100&page={page}";
+    private static final String NEXT_PAGE = "rel=\"next\"";
+    /** GitHub lists at most 3000 files per PR, i.e. 30 pages of 100. */
+    private static final int MAX_PAGES = 30;
     private static final String EVENT_COMMENT = "COMMENT";
     private static final String SIDE_RIGHT = "RIGHT";
-    private static final String HEADER_REMAINING = "X-RateLimit-Remaining";
-    private static final String HEADER_RESET = "X-RateLimit-Reset";
-    private static final int RATE_LIMIT_THRESHOLD = 10;
-    private static final long DEFAULT_BACKOFF_MS = 1_000L;
-    private static final long MAX_BACKOFF_MS = 60_000L;
+    private static final int UNPROCESSABLE = 422;
 
     private final RestClient githubRestClient;
-    private final Sleeper sleeper;
-    private final Clock clock;
+    private final GitHubRateLimitGuard rateLimitGuard;
 
     /**
-     * Fetches the changed files (with patches) for a pull request.
+     * Fetches all changed files (with patches) of a pull request, page by page.
      *
-     * @param owner      repository owner
-     * @param repo       repository name
-     * @param prNumber   pull request number
+     * @param event the PR event
      * @return the changed files; empty if none
      */
-    public List<FileDiff> fetchChangedFiles(String owner, String repo, int prNumber) {
-        ResponseEntity<FileDiff[]> response = githubRestClient.get()
-                .uri(FILES_PATH, owner, repo, prNumber)
-                .retrieve()
-                .toEntity(FileDiff[].class);
-
-        backoffIfRateLimited(response.getHeaders());
-
-        FileDiff[] body = response.getBody();
-        return body == null ? List.of() : List.of(body);
+    public List<FileDiff> fetchChangedFiles(PullRequestEvent event) {
+        return fetchAllPages(FILES_PATH, event, FileDiff[].class);
     }
 
     /**
-     * Posts a consolidated review (summary body + inline comments) to a pull
-     * request. Failures are isolated — logged and swallowed — so a posting problem
-     * never aborts the rest of the pipeline; the audit log remains the record of
-     * what was reviewed.
+     * Whether some review on the pull request contains the given text. Used to find
+     * out if an earlier attempt already posted its review.
      *
-     * @param owner     repository owner
-     * @param repo      repository name
-     * @param prNumber  pull request number
-     * @param commitSha head commit the review is anchored to
-     * @param review    the assembled body and inline comments
+     * @param event the PR event
+     * @param text  text to look for in review bodies
+     * @return true if any review body contains the text
      */
-    public void postReview(String owner, String repo, int prNumber, String commitSha, PrReview review) {
-        ReviewPayload payload = new ReviewPayload(commitSha, review.body(), EVENT_COMMENT,
-                review.comments().stream().map(GitHubApiClient::toComment).toList());
+    public boolean hasReviewContaining(PullRequestEvent event, String text) {
+        return fetchAllPages(REVIEWS_PAGE_PATH, event, PostedReview[].class).stream()
+                .anyMatch(review -> review.body() != null && review.body().contains(text));
+    }
+
+    /**
+     * Posts a consolidated review (summary body + inline comments) anchored to the
+     * event's head commit. If GitHub rejects the inline comments (422, typically
+     * because the PR moved on meanwhile), their text is posted in the body instead.
+     *
+     * @param event  the PR event
+     * @param review the assembled body and inline comments
+     * @throws org.springframework.web.client.RestClientException if the review could
+     *         not be posted
+     */
+    public void postReview(PullRequestEvent event, PrReview review) {
+        List<CommentPayload> comments = review.comments().stream().map(GitHubApiClient::toComment).toList();
         try {
-            ResponseEntity<Void> response = githubRestClient.post()
-                    .uri(REVIEWS_PATH, owner, repo, prNumber)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(payload)
-                    .retrieve()
-                    .toBodilessEntity();
-            backoffIfRateLimited(response.getHeaders());
-            log.info("Posted review to {}/{}#{} ({} inline comment(s))",
-                    owner, repo, prNumber, payload.comments().size());
-        } catch (RestClientException e) {
-            log.error("Failed to post review to {}/{}#{}: {}", owner, repo, prNumber, e.getMessage());
+            post(event, new ReviewPayload(event.headSha(), review.body(), EVENT_COMMENT, comments));
+        } catch (HttpClientErrorException e) {
+            if (e.getStatusCode().value() != UNPROCESSABLE) {
+                throw e;
+            }
+            log.warn("GitHub rejected the inline comments for {} (422); posting them in the body",
+                    event.partitionKey());
+            post(event, new ReviewPayload(null, review.bodyWithComments(), EVENT_COMMENT, List.of()));
         }
+    }
+
+    private void post(PullRequestEvent event, ReviewPayload payload) {
+        rateLimitGuard.execute(() -> githubRestClient.post()
+                .uri(REVIEWS_PATH, event.repoOwner(), event.repoName(), event.prNumber())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .toBodilessEntity());
+        log.info("Posted review to {} ({} inline comment(s))", event.partitionKey(), payload.comments().size());
+    }
+
+    private <T> List<T> fetchAllPages(String path, PullRequestEvent event, Class<T[]> pageType) {
+        List<T> items = new ArrayList<>();
+        for (int page = 1; page <= MAX_PAGES; page++) {
+            int current = page;
+            ResponseEntity<T[]> response = rateLimitGuard.execute(() -> githubRestClient.get()
+                    .uri(path, event.repoOwner(), event.repoName(), event.prNumber(), current)
+                    .retrieve()
+                    .toEntity(pageType));
+            if (response.getBody() != null) {
+                items.addAll(List.of(response.getBody()));
+            }
+            if (!hasNextPage(response.getHeaders())) {
+                break;
+            }
+        }
+        return items;
+    }
+
+    private static boolean hasNextPage(HttpHeaders headers) {
+        return headers.getOrEmpty(HttpHeaders.LINK).stream().anyMatch(link -> link.contains(NEXT_PAGE));
     }
 
     private static CommentPayload toComment(PrReviewComment comment) {
         return new CommentPayload(comment.path(), comment.line(), SIDE_RIGHT, comment.body());
     }
 
+    /** Without a commit id, GitHub anchors the review to the PR's latest commit. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private record ReviewPayload(
             @JsonProperty("commit_id") String commitId,
             String body,
@@ -104,35 +138,7 @@ public class GitHubApiClient {
     private record CommentPayload(String path, int line, String side, String body) {
     }
 
-    private void backoffIfRateLimited(HttpHeaders headers) {
-        String remaining = headers.getFirst(HEADER_REMAINING);
-        if (remaining == null) {
-            return;
-        }
-        int remainingCalls;
-        try {
-            remainingCalls = Integer.parseInt(remaining.trim());
-        } catch (NumberFormatException e) {
-            return;
-        }
-        if (remainingCalls >= RATE_LIMIT_THRESHOLD) {
-            return;
-        }
-        long waitMs = waitUntilReset(headers.getFirst(HEADER_RESET));
-        log.warn("GitHub rate limit low (remaining={}); backing off {} ms", remainingCalls, waitMs);
-        sleeper.sleep(waitMs);
-    }
-
-    private long waitUntilReset(String resetHeader) {
-        if (resetHeader == null) {
-            return DEFAULT_BACKOFF_MS;
-        }
-        try {
-            long resetEpochSeconds = Long.parseLong(resetHeader.trim());
-            long deltaMs = resetEpochSeconds * 1_000L - clock.millis();
-            return Math.max(0L, Math.min(deltaMs, MAX_BACKOFF_MS));
-        } catch (NumberFormatException e) {
-            return DEFAULT_BACKOFF_MS;
-        }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record PostedReview(String body) {
     }
 }

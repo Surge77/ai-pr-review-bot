@@ -6,6 +6,9 @@ import com.aireviewer.model.ReviewFeedback;
 import com.aireviewer.model.Severity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ReviewFeedbackParserTest {
 
@@ -24,7 +27,7 @@ class ReviewFeedbackParserTest {
                 }
                 """;
 
-        ReviewFeedback fb = parser.parse(json);
+        ReviewFeedback fb = parser.parse(json).orElseThrow();
 
         assertThat(fb.summary()).isEqualTo("Adds null check");
         assertThat(fb.approved()).isFalse();
@@ -39,7 +42,7 @@ class ReviewFeedbackParserTest {
     void extracts_json_wrapped_in_markdown_fences_and_prose() {
         String raw = "Here is the review:\n```json\n{\"summary\":\"ok\",\"issues\":[],\"approved\":true}\n```\nThanks!";
 
-        ReviewFeedback fb = parser.parse(raw);
+        ReviewFeedback fb = parser.parse(raw).orElseThrow();
 
         assertThat(fb.summary()).isEqualTo("ok");
         assertThat(fb.approved()).isTrue();
@@ -47,26 +50,25 @@ class ReviewFeedbackParserTest {
     }
 
     @Test
-    void unknown_severity_falls_back_to_suggestion() {
-        String json = "{\"summary\":\"s\",\"issues\":[{\"line\":1,\"severity\":\"BLOCKER\",\"comment\":\"c\"}],\"approved\":true}";
+    void unknown_or_missing_issue_fields_get_safe_defaults() {
+        String json = "{\"summary\":\"s\",\"issues\":[{\"line\":1,\"severity\":\"BLOCKER\",\"comment\":\"c\"},{\"line\":2}]}";
 
-        ReviewFeedback fb = parser.parse(json);
+        ReviewFeedback fb = parser.parse(json).orElseThrow();
 
-        assertThat(fb.issues().getFirst().severity()).isEqualTo(Severity.SUGGESTION);
+        assertThat(fb.issues()).extracting(issue -> issue.severity())
+                .containsExactly(Severity.SUGGESTION, Severity.SUGGESTION);
+        assertThat(fb.issues().get(1).comment()).isNotBlank();
     }
 
-    @Test
-    void malformed_json_returns_non_approving_fallback_without_throwing() {
-        ReviewFeedback fb = parser.parse("this is not json at all");
-
-        assertThat(fb.approved()).isFalse();
-        assertThat(fb.issueCount()).isZero();
-        assertThat(fb.summary()).contains("could not parse");
-    }
-
-    @Test
-    void empty_response_returns_fallback() {
-        assertThat(parser.parse("").approved()).isFalse();
-        assertThat(parser.parse(null).approved()).isFalse();
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {
+            "Sorry, I cannot help with that.",
+            "{\"summary\": \"cut off",
+            "{}",
+            "{\"error\": \"overloaded\"}",
+            "{\"summary\":\"ok\",\"issues\":null,\"approved\":true}"})
+    void output_without_an_issues_list_is_never_mistaken_for_a_clean_review(String raw) {
+        assertThat(parser.parse(raw)).isEmpty();
     }
 }

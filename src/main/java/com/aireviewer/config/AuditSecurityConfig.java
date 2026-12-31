@@ -6,19 +6,20 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Registers the {@link AuditApiKeyFilter} for the audit reporting API only, so
- * the rest of the app (webhook, health, dashboard) is unaffected.
+ * Registers the {@link AuditApiKeyFilter} for the audit API and the metrics. The
+ * webhook has its own signature check, health is public, and the dashboard's data
+ * is guarded on the WebSocket connection.
  */
 @Configuration
 public class AuditSecurityConfig {
 
-    private static final String AUDIT_PATH = "/api/audit/*";
+    private static final String[] GUARDED_PATHS = {"/api/audit/*", "/actuator/metrics/*"};
 
     @Bean
     public FilterRegistrationBean<AuditApiKeyFilter> auditApiKeyFilter(AuditProperties properties) {
         FilterRegistrationBean<AuditApiKeyFilter> registration =
                 new FilterRegistrationBean<>(new AuditApiKeyFilter(properties));
-        registration.addUrlPatterns(AUDIT_PATH);
+        registration.addUrlPatterns(GUARDED_PATHS);
         return registration;
     }
 }

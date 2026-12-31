@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import com.aireviewer.config.LlmProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.Answer;
@@ -25,6 +27,7 @@ class LLMReviewServiceTest {
 
     private ChatClient chatClient;
     private PromptTemplateLoader loader;
+    private final MeterRegistry registry = new SimpleMeterRegistry();
 
     @BeforeEach
     void setUp() {
@@ -34,8 +37,13 @@ class LLMReviewServiceTest {
     }
 
     private LLMReviewService service(int timeoutSeconds, int maxConcurrency) {
+        LlmProperties properties = new LlmProperties(timeoutSeconds, maxConcurrency, 0);
         return new LLMReviewService(chatClient, loader, new ReviewFeedbackParser(new ObjectMapper()),
-                new LlmProperties(timeoutSeconds, maxConcurrency));
+                properties, new ReviewMetrics(registry), new RequestPacer(properties));
+    }
+
+    private double failuresCounted(String reason) {
+        return registry.get(ReviewMetrics.LLM_FAILURES).tag("reason", reason).counter().count();
     }
 
     private void modelAnswers(Answer<String> answer) {
@@ -57,6 +65,7 @@ class LLMReviewServiceTest {
         });
 
         assertThat(service(5, 1).review("Main.java", "diff")).isEmpty();
+        assertThat(failuresCounted("error")).isEqualTo(1);
     }
 
     @Test
@@ -64,6 +73,7 @@ class LLMReviewServiceTest {
         modelAnswers(call -> "Sorry, I cannot help with that.");
 
         assertThat(service(5, 1).review("Main.java", "diff")).isEmpty();
+        assertThat(failuresCounted("unusable_answer")).isEqualTo(1);
     }
 
     @Test
@@ -74,6 +84,7 @@ class LLMReviewServiceTest {
         });
 
         assertThat(service(1, 1).review("Main.java", "diff")).isEmpty();
+        assertThat(failuresCounted("timeout")).isEqualTo(1);
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.aireviewer.llm;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -51,9 +52,11 @@ public class ReviewOrchestrator implements ReviewProcessor {
     private final AuditLogService auditLogService;
     private final ReviewProgressPublisher progressPublisher;
     private final ReviewProperties properties;
+    private final ReviewMetrics metrics;
 
     @Override
     public void process(PullRequestEvent event) {
+        long start = System.nanoTime();
         List<FileDiff> files = gitHubApiClient.fetchChangedFiles(event);
         log.info("Reviewing {} changed file(s) for {}", files.size(), event.partitionKey());
         progressPublisher.started(event, files.size());
@@ -61,11 +64,13 @@ public class ReviewOrchestrator implements ReviewProcessor {
 
         List<FileDiff> pending = new ArrayList<>();
         List<FileDiff> tooLarge = new ArrayList<>();
+        int skipped = 0;
         for (FileDiff file : files) {
             boolean patchOmitted = diffParserService.isPatchOmitted(file);
             if (!patchOmitted && !diffParserService.isReviewable(file)) {
                 run.fileDone(); // binary, or renamed without changes: nothing to review
             } else if (cacheCheckService.isPosted(event, file)) {
+                skipped++;
                 auditLogService.recordSkipped(event, file);
                 progressPublisher.fileSkipped(event, file.filename(), run.total(), run.fileDone());
             } else {
@@ -77,6 +82,7 @@ public class ReviewOrchestrator implements ReviewProcessor {
         List<FileDiff> deferred = pending.subList(limit, pending.size());
         ReviewOutcome outcome = reviewAll(run, pending.subList(0, limit), tooLarge, deferred);
         reviewPublisher.publish(event, outcome);
+        metrics.reviewCompleted(outcome, skipped, Duration.ofNanos(System.nanoTime() - start));
         progressPublisher.completed(event, files.size(), files.size(),
                 "Review complete — " + outcome.reviewed().size() + " file(s) reviewed");
     }

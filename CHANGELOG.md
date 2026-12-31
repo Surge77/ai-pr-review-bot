@@ -23,6 +23,18 @@ All notable changes to this project are documented here. Format loosely follows
 - Issues without a severity no longer crash the review.
 - Dead-lettered events are committed, so a restart does not process them again, and a
   database outage no longer makes the dead-letter consumer republish to its own topic.
+### Fixed — webhook
+- `200 accepted` is only returned once Kafka has stored the event; otherwise `503`.
+  Before, the event was lost and its redelivery rejected as a duplicate for 24 hours.
+- Unsigned requests no longer use up the webhook rate limit.
+### Security
+- `local-dev-key` is accepted only in the `local` profile. Without `AUDIT_API_KEY`, the
+  audit API, the dashboard, and `/actuator/metrics` are closed.
+- The dashboard requires the API key, is read-only for clients, and no longer inserts
+  file names as HTML. Its CDN scripts are pinned to exact versions with integrity hashes.
+### Added
+- The app reads `.env` itself, as the README always implied.
+- The dashboard shows parallel reviews separately.
 ### Changed
 - The prompt shows each diff row with its line number in the new file, and marks the
   diff as untrusted data.

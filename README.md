@@ -22,7 +22,7 @@ named in the posted review; they are never reported as clean.
 GitHub PR opened / synchronized
         │  POST /api/webhooks/github  (X-Hub-Signature-256)
         ▼
-┌──────────────────────┐   HMAC-SHA256 verify, 200 immediately
+┌──────────────────────┐   HMAC-SHA256 verify, 200 once queued
 │  WebhookController    │───────────────────────────────────────┐
 └──────────┬───────────┘                                         │ invalid → 401
            │ publish PullRequestEvent                            │
@@ -81,7 +81,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component detail and
 docker compose up -d
 
 # 2. Configure secrets
-cp .env.example .env        # then fill in GROQ_API_KEY + GITHUB_* values
+cp .env.example .env        # then fill in GROQ_API_KEY + GITHUB_* values; the app reads this file
 
 # 3. Run the app (loads the `local` profile by default)
 ./mvnw spring-boot:run      # Windows: mvnw.cmd spring-boot:run
@@ -90,7 +90,7 @@ cp .env.example .env        # then fill in GROQ_API_KEY + GITHUB_* values
 Then open:
 - Swagger UI → http://localhost:8080/swagger-ui.html
 - Health → http://localhost:8080/health
-- Live dashboard → http://localhost:8080/dashboard.html *(added in Phase 8)*
+- Live dashboard → http://localhost:8080/ (API key in the `local` profile: `local-dev-key`)
 
 ### Tests
 
@@ -123,7 +123,10 @@ Configure the webhook on your repo (**Settings → Webhooks → Add webhook**):
 | Events       | "Let me select individual events" → **Pull requests**         |
 
 Open or push to a PR in that repo → the bot reviews it and comments back.
-Watch progress live at `/dashboard.html` and the audit trail at `/api/audit/...`.
+Watch progress live at `/` and the audit trail at `/api/audit/...`.
+
+If a delivery fails (the bot was down, or answered `503` because Kafka was), GitHub does
+not send it again by itself. Use **Settings → Webhooks → Recent Deliveries → Redeliver**.
 
 ---
 
@@ -142,7 +145,7 @@ Watch progress live at `/dashboard.html` and the audit trail at `/api/audit/...`
 | `GITHUB_TOKEN`           | yes (runtime)   | —                                         | PAT with `pull_requests` read+write                |
 | `GITHUB_API_BASE_URL`    | no              | `https://api.github.com`                  | Override for GitHub Enterprise                     |
 | `GITHUB_WEBHOOK_SECRET`  | yes (runtime)   | —                                         | HMAC-SHA256 shared secret for webhook validation   |
-| `AUDIT_API_KEY`          | no              | `local-dev-key`                           | `X-API-Key` required by `/api/audit/**`            |
+| `AUDIT_API_KEY`          | prod profile    | `local-dev-key` (local profile only)      | Key for audit API, dashboard, and metrics; closed while unset |
 | `DB_URL`                 | no              | `jdbc:postgresql://localhost:5432/aireviewer` | JDBC URL                                      |
 | `DB_USERNAME` / `DB_PASSWORD` | no         | `aireviewer` / `aireviewer`               | PostgreSQL credentials                             |
 | `REDIS_HOST` / `REDIS_PORT`   | no         | `localhost` / `6379`                      | Redis connection                                   |
@@ -171,7 +174,7 @@ Minimal `pull_request` event the bot acts on (`opened` / `synchronize`):
 }
 ```
 
-Send it locally with a valid signature (Phase 2 onward). Example using `openssl`:
+Send it locally with a valid signature. Example using `openssl`:
 
 ```bash
 BODY=$(cat sample-pr.json)
@@ -187,8 +190,9 @@ curl -X POST http://localhost:8080/api/webhooks/github \
 
 ## Project status
 
-Built in phases — see [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
-Current: **Phase 1 — skeleton & infrastructure** ✅
+All ten phases in [docs/ROADMAP.md](docs/ROADMAP.md) are done. Changes since then are in
+[CHANGELOG.md](CHANGELOG.md); the reasoning behind the design is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Contributing
 

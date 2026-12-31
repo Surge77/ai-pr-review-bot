@@ -5,12 +5,16 @@ the key design decisions. For the build order see [ROADMAP.md](ROADMAP.md).
 
 ## Why event-driven?
 
-GitHub webhooks must be answered fast (GitHub times out and retries slow
-deliveries). The controller does only cheap work — verify the HMAC signature and
-publish an event — then returns `200` immediately. All expensive work (network
-calls to GitHub, LLM inference, DB writes) happens asynchronously off a Kafka
-consumer. This decouples ingestion from processing and lets us retry, scale
-consumers, and isolate poison messages in a dead-letter topic.
+GitHub counts a webhook delivery as failed after 10 seconds, and it does
+[not redeliver failed deliveries by itself](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries).
+The controller therefore does only cheap work — verify the HMAC signature, filter,
+store the event in Kafka — and answers `200 accepted` once Kafka has confirmed the
+write. All expensive work (calls to GitHub, LLM inference, DB writes) happens
+asynchronously off a Kafka consumer. This decouples ingestion from processing and
+lets us retry, scale consumers, and isolate poison messages in a dead-letter topic.
+
+If Kafka does not confirm in time, the answer is `503`. The delivery then shows up as
+failed in the repository's webhook settings, where it can be redelivered.
 
 ## Components
 
@@ -23,7 +27,7 @@ consumers, and isolate poison messages in a dead-letter topic.
 | `cache`      | Remember feedback and what is already posted, per PR and diff hash; fail-open. |
 | `llm`        | Orchestrate a review; call the model via Spring AI; parse `ReviewFeedback`.    |
 | `audit`      | Persist one row per file to PostgreSQL; paginated reporting + stats endpoints.  |
-| `websocket`  | STOMP config + publisher streaming per-stage progress to the dashboard.        |
+| `websocket`  | Stream per-stage progress to the dashboard; check its API key.                 |
 | `health`     | Aggregate `/health` endpoint probing DB, Redis, Kafka.                          |
 | `config`     | Typed config properties, OpenAPI metadata, shared beans.                        |
 | `model`      | JPA entity, Kafka event payload, review records, API DTOs.                     |
@@ -81,9 +85,23 @@ so a slow PR cannot get the consumer evicted and its event reviewed twice. The p
 is that a consumer that hangs without crashing is noticed later.
 
 ### Idempotency
-GitHub redelivers webhooks. Each delivery carries an `X-GitHub-Delivery` id which
-is persisted (`review_audit_log.delivery_id`) and used to deduplicate so a
-redelivery does not double-post comments.
+A redelivery carries the `X-GitHub-Delivery` id of the original. Blocking an id
+before its event is stored would make a lost event impossible to redeliver, so
+`WebhookDeduplicator` works in two steps: it claims the id for one minute (Redis
+`SETNX`), and extends that to 24 hours once Kafka has confirmed the event. If
+queueing fails the claim is released; if the process dies, it expires. The id is also
+stored in `review_audit_log.delivery_id` for tracing, not for deduplication.
+
+### Rate limit after authentication
+The limiter counts only signed, reviewable PR events. Counting before the signature
+check would let anyone use up the quota with unsigned requests and block GitHub.
+
+### One key for everything that names your code
+Audit API, metrics, and dashboard show private repository and file names, so all of
+them require `AUDIT_API_KEY`. While it is unset they are closed; only the `local`
+profile has a default. The dashboard sends the key in the STOMP `CONNECT` frame,
+because browsers cannot set headers on a WebSocket handshake. Clients may only
+listen: `SEND` frames are refused, so nobody can fake progress events.
 
 ### Schema ownership
 Flyway owns the schema (`spring.jpa.hibernate.ddl-auto=validate`); Hibernate never
@@ -96,7 +114,7 @@ mutates it. Migrations live in `src/main/resources/db/migration`.
 | Column           | Notes                                            |
 |------------------|--------------------------------------------------|
 | `id`             | surrogate PK                                     |
-| `delivery_id`    | GitHub delivery id (idempotency)                 |
+| `delivery_id`    | GitHub delivery id (tracing)                     |
 | `pr_number`      | PR number                                        |
 | `repo_full_name` | `owner/repo`                                     |
 | `file_path`      | reviewed file                                    |

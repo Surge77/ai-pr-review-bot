@@ -1,0 +1,15 @@
+# file: src/main/java/shop/document/DocumentController.java
+# bug: 61 | Any user can delete any document | owner, authoriz, permission, idor, access control
+@@ -53,4 +53,12 @@
+         }
+         return DocumentView.from(document);
+     }
++
++    @DeleteMapping("/{id}")
++    @ResponseStatus(HttpStatus.NO_CONTENT)
++    public void delete(@PathVariable long id, @AuthenticationPrincipal User user) {
++        Document document = documents.findById(id).orElseThrow(NotFoundException::new);
++        documents.delete(document);
++        log.info("Document {} deleted by {}", id, user.id());
++    }
+ }

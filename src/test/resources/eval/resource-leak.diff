@@ -1,0 +1,20 @@
+# file: src/main/java/shop/report/CsvImporter.java
+# bug: 32 | The reader is never closed | close, leak, try-with-resources
+@@ -28,4 +28,17 @@
+         this.products = products;
+     }
+ 
++    public int importFile(Path file) throws IOException {
++        BufferedReader reader = Files.newBufferedReader(file);
++        int imported = 0;
++        String line;
++        while ((line = reader.readLine()) != null) {
++            if (!line.isBlank()) {
++                products.save(toProduct(line));
++                imported++;
++            }
++        }
++        return imported;
++    }
++
+     private Product toProduct(String line) {

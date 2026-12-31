@@ -31,6 +31,8 @@ import com.aireviewer.model.ReviewFeedback;
 import com.aireviewer.model.ReviewOutcome;
 import com.aireviewer.model.ReviewedFile;
 import com.aireviewer.websocket.ReviewProgressPublisher;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -50,17 +52,23 @@ class ReviewOrchestratorTest {
     @Mock private ReviewPublisher reviewPublisher;
     @Mock private AuditLogService auditLogService;
     @Mock private ReviewProgressPublisher progressPublisher;
+    private final MeterRegistry registry = new SimpleMeterRegistry();
 
     private void process(int maxFiles, Duration maxDuration, FileDiff... files) {
         when(gitHubApiClient.fetchChangedFiles(event())).thenReturn(List.of(files));
         ReviewProperties properties = new ReviewProperties(maxFiles, 12_000, maxDuration);
         new ReviewOrchestrator(gitHubApiClient, new DiffParserService(new DiffLineMapper(), properties),
-                cacheCheckService, fileReviewer, reviewPublisher, auditLogService, progressPublisher, properties)
+                cacheCheckService, fileReviewer, reviewPublisher, auditLogService, progressPublisher, properties,
+                new ReviewMetrics(registry))
                 .process(event());
     }
 
     private void process(FileDiff... files) {
         process(300, Duration.ofSeconds(30), files);
+    }
+
+    private double filesCounted(String outcome) {
+        return registry.get(ReviewMetrics.FILES).tag("outcome", outcome).counter().count();
     }
 
     private void reviewSucceeds(FileDiff file) {
@@ -96,6 +104,7 @@ class ReviewOrchestratorTest {
         verify(auditLogService).recordSkipped(event(), A);
         verifyNoInteractions(fileReviewer);
         assertThat(published().isEmpty()).isTrue();
+        assertThat(filesCounted("skipped")).isEqualTo(1);
     }
 
     @Test
@@ -108,6 +117,8 @@ class ReviewOrchestratorTest {
         ReviewOutcome outcome = published();
         assertThat(outcome.failed()).containsExactly(A);
         assertThat(outcome.reviewed()).extracting(ReviewedFile::file).containsExactly(B);
+        assertThat(filesCounted("failed")).isEqualTo(1);
+        assertThat(filesCounted("reviewed")).isEqualTo(1);
         verify(auditLogService).recordFileFailure(event(), A);
         verify(progressPublisher).fileFailed(eq(event()), eq("A.java"), eq(2), anyInt());
     }

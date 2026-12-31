@@ -1,0 +1,6 @@
+# Only the sources go into the image build; above all, never .env.
+*
+!pom.xml
+!src
+src/test
+**/*.stackdump

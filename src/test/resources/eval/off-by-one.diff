@@ -1,0 +1,14 @@
+# file: web/src/lib/paginate.ts
+# bug: 22 | Pages start at 1, so the first page is skipped | off-by-one, off by one, (current - 1), current - 1, (page - 1), first page, skip
+@@ -15,3 +15,11 @@
+   pageCount: number;
+ }
+ 
++/** Returns one page of items. The first page is page 1. */
++export function paginate<T>(all: T[], page: number, size: number): Page<T> {
++  const pageCount = Math.max(1, Math.ceil(all.length / size));
++  const current = Math.min(Math.max(page, 1), pageCount);
++  const start = current * size;
++  return { items: all.slice(start, start + size), page: current, pageCount };
++}
++

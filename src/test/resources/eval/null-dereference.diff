@@ -1,0 +1,13 @@
+# file: src/main/java/shop/cart/PriceService.java
+# bug: 49 | discount is null for an unknown coupon | null, nullpointer, npe, getordefault
+@@ -41,3 +41,10 @@
+     public BigDecimal basePrice(Product product) {
+         return product.price().setScale(2, RoundingMode.HALF_UP);
+     }
++
++    /** Price after applying the customer's coupon; unknown coupons are ignored. */
++    public BigDecimal discountedPrice(Product product, String coupon) {
++        BigDecimal discount = discounts.get(coupon);
++        BigDecimal price = basePrice(product);
++        return price.subtract(price.multiply(discount)).setScale(2, RoundingMode.HALF_UP);
++    }

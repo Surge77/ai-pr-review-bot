@@ -40,7 +40,9 @@ import com.aireviewer.github.ReviewPublisher;
 import com.aireviewer.llm.FileReviewer;
 import com.aireviewer.llm.LLMReviewService;
 import com.aireviewer.llm.PromptTemplateLoader;
+import com.aireviewer.llm.RequestPacer;
 import com.aireviewer.llm.ReviewFeedbackParser;
+import com.aireviewer.llm.ReviewMetrics;
 import com.aireviewer.llm.ReviewOrchestrator;
 import com.aireviewer.model.FileDiff;
 import com.aireviewer.model.ReviewAuditLog;
@@ -48,6 +50,7 @@ import com.aireviewer.websocket.ReviewProgressPublisher;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -188,13 +191,15 @@ class ReviewPipelineTest {
         AuditLogService auditLog = new AuditLogService(inMemoryAudit(), objectMapper, Clock.systemUTC());
         DiffLineMapper lineMapper = new DiffLineMapper();
         DiffParserService parser = new DiffParserService(lineMapper, REVIEW_PROPERTIES);
+        ReviewMetrics metrics = new ReviewMetrics(new SimpleMeterRegistry());
+        LlmProperties properties = new LlmProperties(5, 4, 0);
         LLMReviewService llm = new LLMReviewService(chatClient(model), promptLoader,
-                new ReviewFeedbackParser(objectMapper), new LlmProperties(5, 4));
+                new ReviewFeedbackParser(objectMapper), properties, metrics, new RequestPacer(properties));
         return new ReviewOrchestrator(client, parser, cache, new FileReviewer(parser, llm, cache, auditLog),
                 new ReviewPublisher(new ReviewCommentAssembler(lineMapper), client, cache,
                         new GitHubProperties(github.baseUrl(), "token", true)),
                 auditLog, new ReviewProgressPublisher(mock(SimpMessagingTemplate.class), Clock.systemUTC()),
-                REVIEW_PROPERTIES);
+                REVIEW_PROPERTIES, metrics);
     }
 
     private ChatClient chatClient(UnaryOperator<String> model) {

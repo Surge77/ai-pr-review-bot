@@ -1,0 +1,20 @@
+# file: internal/wallet/wallet.go
+# bug: 38 | The balance is checked before taking the lock | race, lock, mutex, concurren, toctou
+@@ -29,3 +29,17 @@
+ 	defer w.mu.Unlock()
+ 	w.balance += amount
+ }
++
++// Withdraw takes amount from the wallet. It is called from many request handlers.
++func (w *Wallet) Withdraw(amount int64) error {
++	if amount <= 0 {
++		return ErrInvalidAmount
++	}
++	if w.balance < amount {
++		return ErrInsufficientFunds
++	}
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	w.balance -= amount
++	return nil
++}

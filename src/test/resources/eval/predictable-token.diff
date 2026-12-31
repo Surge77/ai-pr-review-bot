@@ -1,0 +1,14 @@
+# file: api/src/auth/reset.js
+# bug: 27 | Math.random is predictable | math.random, predictable, cryptograph, randombytes, secure random
+@@ -21,3 +21,11 @@
+   return users.findOne({ email: email.trim().toLowerCase() });
+ }
+ 
++async function requestReset(email) {
++  const user = await findUser(email);
++  if (!user) return;
++  const token = Math.random().toString(36).slice(2);
++  await resets.insertOne({ userId: user._id, token, expiresAt: Date.now() + TOKEN_TTL_MS });
++  await mail.sendResetLink(user.email, token);
++}
++

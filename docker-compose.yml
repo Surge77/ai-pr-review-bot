@@ -1,11 +1,32 @@
 # ============================================================================
-#  Local development infrastructure for ai-pr-review-bot.
-#  Run:   docker compose up -d
-#  The Spring Boot app runs on the host (./mvnw spring-boot:run) and connects
-#  to these containers on localhost. LLM is a hosted free API (Groq/Gemini),
-#  so no model container is needed.
+#  Everything ai-pr-review-bot needs to run locally.
+#  Whole bot:            docker compose --profile app up --build
+#  Infrastructure only:  docker compose up -d      (then ./mvnw spring-boot:run)
+#  Secrets come from .env. The LLM is a hosted API (Groq/Gemini), so there is no
+#  model container.
 # ============================================================================
 services:
+
+  app:
+    build: .
+    profiles: [app]
+    container_name: aireviewer-app
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/aireviewer
+      REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
 
   postgres:
     image: postgres:15-alpine
@@ -15,7 +36,7 @@ services:
       POSTGRES_USER: aireviewer
       POSTGRES_PASSWORD: aireviewer
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"   # change it if PostgreSQL already runs on your machine
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -48,10 +69,11 @@ services:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      # 9092 is for the app on the host, 29092 for the app in a container.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,DOCKER://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,DOCKER://kafka:29092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,DOCKER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       # --- single-node replication factors (local only) ---
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1

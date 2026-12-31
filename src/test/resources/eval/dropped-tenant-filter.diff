@@ -1,0 +1,12 @@
+# file: src/main/java/shop/invoice/InvoiceRepository.java
+# bug: 36 | The query returns invoices of every tenant | tenant
+@@ -33,7 +33,7 @@
+         return jdbc.query("""
+                 SELECT id, tenant_id, total, due_date
+                 FROM invoices
+-                WHERE tenant_id = ? AND paid_at IS NULL
++                WHERE paid_at IS NULL AND due_date < now()
+                 ORDER BY due_date
+-                LIMIT ?""", MAPPER, tenantId, limit);
++                LIMIT ?""", MAPPER, limit);
+     }

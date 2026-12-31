@@ -33,6 +33,12 @@ All notable changes to this project are documented here. Format loosely follows
 - The dashboard requires the API key, is read-only for clients, and no longer inserts
   file names as HTML. Its CDN scripts are pinned to exact versions with integrity hashes.
 ### Added
+- Benchmark with planted bugs: `./mvnw test -Dtest=ReviewQualityEval`.
+- `ReviewEndToEndIT`: signed webhook to posted review, with GitHub and the LLM stubbed.
+- Metrics for file outcomes, review duration, and failed LLM calls.
+- Pacing of LLM calls (`LLM_REQUESTS_PER_MINUTE`, default 10), so that large PRs no longer
+  lose files to the provider's rate limit.
+- `Dockerfile`, and `docker compose --profile app up` to run the whole bot.
 - The app reads `.env` itself, as the README always implied.
 - The dashboard shows parallel reviews separately.
 ### Changed

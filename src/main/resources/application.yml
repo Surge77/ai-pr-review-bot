@@ -8,6 +8,8 @@ spring:
     name: ai-pr-review-bot
   profiles:
     default: local
+  config:
+    import: optional:file:.env[.properties]   # local secrets; real environment variables win
 
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/aireviewer}
@@ -44,6 +46,8 @@ spring:
       acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        max.block.ms: 3000        # fail fast when no broker is reachable; GitHub waits only 10s
     admin:
       fail-fast: false            # don't crash the app if a broker is briefly down
 
@@ -82,7 +86,7 @@ app:
   websocket:
     allowed-origins: ${WS_ALLOWED_ORIGINS:http://localhost:8080}  # STOMP/SockJS handshake origins
   audit:
-    api-key: ${AUDIT_API_KEY:local-dev-key} # X-API-Key for /api/audit/**
+    api-key: ${AUDIT_API_KEY:}              # X-API-Key for audit API, dashboard, metrics; closed while unset
   llm:
     timeout-seconds: ${LLM_TIMEOUT_SECONDS:60}  # per call, retries included
     max-concurrency: ${LLM_MAX_CONCURRENCY:4}   # calls in flight at once, across all PRs
@@ -130,6 +134,9 @@ spring:
         options:
           model: ${LLM_MODEL:openai/gpt-oss-120b}
           temperature: 0.1
+app:
+  audit:
+    api-key: ${AUDIT_API_KEY:local-dev-key}   # convenience default for local runs only
 
 ---
 # ============================================================================

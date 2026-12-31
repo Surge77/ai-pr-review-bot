@@ -42,7 +42,7 @@ class AuditApiKeyFilterTest {
     @Test
     @DisplayName("valid key passes the request down the chain")
     void valid_key_proceeds() throws Exception {
-        when(request.getHeader(AuditApiKeyFilter.API_KEY_HEADER)).thenReturn(KEY);
+        when(request.getHeader(AuditProperties.API_KEY_HEADER)).thenReturn(KEY);
 
         filter(KEY).doFilterInternal(request, response, chain);
 
@@ -53,7 +53,7 @@ class AuditApiKeyFilterTest {
     @Test
     @DisplayName("wrong key is rejected with 401 and never reaches the chain")
     void wrong_key_rejected() throws Exception {
-        when(request.getHeader(AuditApiKeyFilter.API_KEY_HEADER)).thenReturn("nope");
+        when(request.getHeader(AuditProperties.API_KEY_HEADER)).thenReturn("nope");
         when(response.getWriter()).thenReturn(new PrintWriter(body));
 
         filter(KEY).doFilterInternal(request, response, chain);
@@ -65,7 +65,7 @@ class AuditApiKeyFilterTest {
     @Test
     @DisplayName("missing key is rejected with 401")
     void missing_key_rejected() throws Exception {
-        when(request.getHeader(AuditApiKeyFilter.API_KEY_HEADER)).thenReturn(null);
+        when(request.getHeader(AuditProperties.API_KEY_HEADER)).thenReturn(null);
         when(response.getWriter()).thenReturn(new PrintWriter(body));
 
         filter(KEY).doFilterInternal(request, response, chain);
@@ -77,7 +77,7 @@ class AuditApiKeyFilterTest {
     @Test
     @DisplayName("fails closed when no key is configured, even with a header present")
     void unconfigured_key_fails_closed() throws Exception {
-        when(request.getHeader(AuditApiKeyFilter.API_KEY_HEADER)).thenReturn(KEY);
+        when(request.getHeader(AuditProperties.API_KEY_HEADER)).thenReturn(KEY);
         when(response.getWriter()).thenReturn(new PrintWriter(body));
 
         filter("").doFilterInternal(request, response, chain);

@@ -3,6 +3,7 @@ package com.aireviewer.webhook;
 import java.util.Map;
 
 import com.aireviewer.config.WebhookProperties;
+import com.aireviewer.kafka.EventPublishException;
 import com.aireviewer.kafka.PullRequestEventPublisher;
 import com.aireviewer.model.PullRequestEvent;
 import io.swagger.v3.oas.annotations.Operation;
@@ -19,8 +20,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Receives GitHub webhook deliveries. Validates the HMAC signature over the raw
- * body, filters to accepted pull-request actions, and hands valid events to the
- * Kafka pipeline — returning {@code 200} immediately so GitHub never blocks.
+ * body, filters to accepted pull-request actions, and queues valid events in Kafka.
+ *
+ * <p>GitHub does not redeliver failed webhooks by itself, so {@code 200 accepted} is
+ * only returned once the event is stored. Anything else shows up as failed in the
+ * webhook's delivery log, from where it can be redelivered.
  */
 @Slf4j
 @Tag(name = "Webhooks", description = "GitHub webhook ingress")
@@ -45,11 +49,12 @@ public class WebhookController {
      * @param signature  {@code X-Hub-Signature-256} header
      * @param eventType  {@code X-GitHub-Event} header
      * @param deliveryId {@code X-GitHub-Delivery} header (idempotency key)
-     * @return {@code 429} when the rate limit is exceeded; {@code 401} if the
-     *         signature is invalid; {@code 200} with {@code {"status":"ignored"}}
-     *         for non-PR or unaccepted actions; {@code 200} with
-     *         {@code {"status":"duplicate"}} for a repeated delivery id; {@code 200}
-     *         with {@code {"status":"accepted"}} when queued
+     * @return {@code 401} if the signature is invalid; {@code 200} with
+     *         {@code {"status":"ignored"}} for non-PR or unaccepted actions;
+     *         {@code 429} when the rate limit is exceeded; {@code 200} with
+     *         {@code {"status":"duplicate"}} for a repeated delivery id; {@code 503}
+     *         if the event could not be queued; {@code 200} with
+     *         {@code {"status":"accepted"}} when queued
      */
     @Operation(summary = "Receive a GitHub webhook delivery")
     @PostMapping("/github")
@@ -58,12 +63,6 @@ public class WebhookController {
             @RequestHeader(value = "X-Hub-Signature-256", required = false) String signature,
             @RequestHeader(value = "X-GitHub-Event", required = false) String eventType,
             @RequestHeader(value = "X-GitHub-Delivery", required = false) String deliveryId) {
-
-        if (!rateLimiter.tryAcquire()) {
-            log.warn("Rate limit exceeded; rejecting webhook delivery={}", deliveryId);
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                    .body(Map.of("status", "rate_limited"));
-        }
 
         if (!signatureValidator.isValid(payload, signature)) {
             log.warn("Rejected webhook delivery={} : invalid or missing signature", deliveryId);
@@ -87,13 +86,28 @@ public class WebhookController {
             return ResponseEntity.ok(Map.of("status", "ignored"));
         }
 
-        if (!deduplicator.isFirstDelivery(deliveryId)) {
+        // Counted only for genuine PR events: unsigned requests must not use up the quota.
+        if (!rateLimiter.tryAcquire()) {
+            log.warn("Rate limit exceeded; rejecting webhook delivery={}", deliveryId);
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(Map.of("status", "rate_limited"));
+        }
+
+        if (!deduplicator.claim(deliveryId)) {
             log.info("Duplicate delivery={} for {}#{}; already queued",
                     deliveryId, event.repoFullName(), event.prNumber());
             return ResponseEntity.ok(Map.of("status", "duplicate"));
         }
 
-        eventPublisher.publish(event);
+        try {
+            eventPublisher.publish(event);
+        } catch (EventPublishException e) {
+            deduplicator.release(deliveryId);
+            log.error("Could not queue delivery={}; redeliver it from the webhook settings", deliveryId, e);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("status", "unavailable"));
+        }
+        deduplicator.confirm(deliveryId);
         log.info("Accepted PR event repo={} pr={} action={} delivery={}",
                 event.repoFullName(), event.prNumber(), event.action(), deliveryId);
         return ResponseEntity.ok(Map.of("status", "accepted"));

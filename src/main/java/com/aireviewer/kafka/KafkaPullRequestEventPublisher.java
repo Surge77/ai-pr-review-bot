@@ -1,5 +1,7 @@
 package com.aireviewer.kafka;
 
+import java.util.concurrent.TimeUnit;
+
 import com.aireviewer.model.PullRequestEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -8,31 +10,34 @@ import org.springframework.stereotype.Component;
 
 /**
  * Kafka-backed {@link PullRequestEventPublisher}. Sends events as JSON keyed by
- * {@link PullRequestEvent#partitionKey()} to {@link KafkaTopics#REVIEW_REQUESTED}.
+ * {@link PullRequestEvent#partitionKey()} to {@link KafkaTopics#REVIEW_REQUESTED} and
+ * waits for the broker's acknowledgment.
  *
- * <p>Failure handling (dead-letter routing, retries) is added in the Kafka
- * pipeline phase; here a send failure is logged and surfaced so the caller does
- * not silently believe the event was queued.
+ * <p>GitHub counts a delivery as failed after 10 seconds. The wait here and the
+ * producer's {@code max.block.ms} together stay below that, so the caller can still
+ * answer with an error that shows up in GitHub's delivery log.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class KafkaPullRequestEventPublisher implements PullRequestEventPublisher {
 
+    private static final long ACK_TIMEOUT_SECONDS = 4;
+
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
     @Override
     public void publish(PullRequestEvent event) {
         String key = event.partitionKey();
-        kafkaTemplate.send(KafkaTopics.REVIEW_REQUESTED, key, event)
-                .whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        log.error("Failed to publish PR event key={} : {} - routing to {}",
-                                key, ex.getMessage(), KafkaTopics.REVIEW_FAILED);
-                        kafkaTemplate.send(KafkaTopics.REVIEW_FAILED, key, event);
-                    } else {
-                        log.info("Published PR event key={} to {}", key, KafkaTopics.REVIEW_REQUESTED);
-                    }
-                });
+        try {
+            kafkaTemplate.send(KafkaTopics.REVIEW_REQUESTED, key, event)
+                    .get(ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new EventPublishException("Interrupted while publishing event " + key, e);
+        } catch (Exception e) {
+            throw new EventPublishException("Kafka did not confirm event " + key, e);
+        }
+        log.info("Published PR event key={} to {}", key, KafkaTopics.REVIEW_REQUESTED);
     }
 }
